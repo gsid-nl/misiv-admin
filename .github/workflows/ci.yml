@@ -1,0 +1,33 @@
+# The tests, on every push and pull request: the page, the program and the package.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Page
+        run: make web
+      - name: Go
+        run: |
+          test -z "$(gofmt -l cmd internal web/*.go)"
+          go vet ./...
+          go test -race ./...
+      - name: Package
+        run: scripts/build-deb.sh

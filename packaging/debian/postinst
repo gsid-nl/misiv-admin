@@ -1,0 +1,35 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+	if ! getent passwd misiv-admin >/dev/null; then
+		adduser --quiet --system --group --home /var/lib/misiv-admin --no-create-home misiv-admin
+	fi
+	[ -d /etc/misiv-admin ] || install -d -m 0750 -o root -g misiv-admin /etc/misiv-admin
+	[ -d /var/lib/misiv-admin ] || install -d -m 0700 -o misiv-admin -g misiv-admin /var/lib/misiv-admin
+	conf=/etc/misiv-admin/misiv-admin.conf
+	[ -e $conf ] || install -m 0640 -o root -g misiv-admin /usr/share/misiv-admin/misiv-admin.conf $conf
+
+	# A key of its own for the administration API, when Misiv server is on this machine.
+	key=/var/lib/misiv-admin/api-key
+	if [ ! -e $key ] && command -v misiv-server >/dev/null; then
+		if (umask 077 && misiv-server key:add misiv-admin >$key.new 2>/dev/null) && [ -s $key.new ]; then
+			chown misiv-admin:misiv-admin $key.new
+			mv $key.new $key
+		else
+			rm -f $key.new
+			echo "Misiv admin has no key for the administration API yet. Make one with:"
+			echo "  misiv-server key:add misiv-admin > $key && chown misiv-admin: $key && chmod 600 $key"
+		fi
+	fi
+fi
+
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload
+	if [ -z "$2" ]; then
+		echo "Add who may log in with: sudo misiv-admin user:add NAME"
+		echo "Then start it with: systemctl enable --now misiv-admin"
+	elif ! systemctl try-restart misiv-admin.service; then
+		echo "The new version of Misiv admin does not start: see journalctl -u misiv-admin" >&2
+	fi
+fi

@@ -1,0 +1,7 @@
+/misiv-admin
+/dist/
+*.local
+node_modules/
+/web/dist/*
+!/web/dist/.keep
+/dev/

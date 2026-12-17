@@ -1,0 +1,15 @@
+Package: misiv-admin
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Guido Smit <guido@gsid.nl>
+Installed-Size: @SIZE@
+Depends: adduser
+Recommends: misiv-server
+Section: mail
+Priority: optional
+Homepage: https://misiv.dev
+Description: web page with the statistics and the queue of Misiv server
+ Misiv admin shows what a Misiv mail server does: the mail that comes in and
+ goes out, spam, deliveries and logins over the last hour up to 90 days, per
+ domain, and the messages in its queue, which it can try again or take out.
+ It runs next to the server and uses its administration API.

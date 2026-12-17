@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+if [ -d /run/systemd/system ]; then
+	systemctl daemon-reload
+fi
+
+if [ "$1" = purge ]; then
+	rm -rf /etc/misiv-admin /var/lib/misiv-admin
+	echo "The key misiv-admin of the administration API is still there: misiv-server key:remove misiv-admin"
+fi
