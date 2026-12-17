@@ -6,7 +6,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import Notice from './components/Notice.vue'
-import { failed, queue, queueTotals, removeFailed, removeWaiting, retryFailed, retryWaiting, type Failed, type QueueTotals, type Waiting } from './api'
+import { ApiError, failed, queue, queueTotals, removeFailed, removeWaiting, retryFailed, retryWaiting, type Failed, type QueueTotals, type Waiting } from './api'
 import { bytes, count, since, when } from './format'
 
 // What goes out and is not everywhere yet, who sends most, and what the
@@ -16,6 +16,8 @@ const totals = ref<QueueTotals | null>(null)
 const waiting = ref<Waiting[]>([])
 const next = ref<string | null>(null)
 const broken = ref<Failed[]>([])
+// A Misiv server from before 2026-12-17 has no folder failed in its API.
+const noFailed = ref(false)
 const error = ref('')
 const done = ref('')
 const busy = ref(false)
@@ -23,11 +25,19 @@ const busy = ref(false)
 async function load() {
   busy.value = true
   try {
-    const [t, q, f] = await Promise.all([queueTotals(), queue(), failed()])
+    const [t, q, f] = await Promise.all([
+      queueTotals(),
+      queue(),
+      failed().catch((e) => {
+        if (e instanceof ApiError && (e.status === 400 || e.status === 404)) return null
+        throw e
+      }),
+    ])
     totals.value = t
     waiting.value = q.messages
     next.value = q.next
-    broken.value = f.messages
+    noFailed.value = f === null
+    broken.value = f?.messages ?? []
     error.value = ''
   } catch (e) {
     error.value = (e as Error).message
@@ -191,7 +201,8 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <CardDescription>Messages in the folder failed: the server could not get them out of the queue folder. The log says more.</CardDescription>
       </CardHeader>
       <CardContent>
-        <p v-if="!broken.length" class="text-sm text-muted-foreground">None.</p>
+        <p v-if="noFailed" class="text-sm text-muted-foreground">This version of Misiv server does not keep them apart yet.</p>
+        <p v-else-if="!broken.length" class="text-sm text-muted-foreground">None.</p>
         <Table v-else>
           <TableHeader>
             <TableRow>
