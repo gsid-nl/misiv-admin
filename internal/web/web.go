@@ -198,8 +198,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	s.Log.Info("logged in", "name", name, "ip", addr)
 	http.SetCookie(w, &http.Cookie{Name: cookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"name": name, "version": s.Version})
+	s.tell(w, name)
 }
 
 // session gives who is logged in, or nil. Old sessions go away on the way.
@@ -245,9 +244,14 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnauthorized, "log in first")
 		return
 	}
+	s.tell(w, one.name)
+}
+
+// tell says who is logged in, and what the page can show: the same after a login and later.
+func (s *server) tell(w http.ResponseWriter, name string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]any{"name": one.name, "version": s.Version, "lessormq": s.lessorMQ != nil})
+	json.NewEncoder(w).Encode(map[string]any{"name": name, "version": s.Version, "lessormq": s.lessorMQ != nil})
 }
 
 // allowed checks who asks, and that a change comes from the page. It logs every change.

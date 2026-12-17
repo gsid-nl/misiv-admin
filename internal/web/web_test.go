@@ -127,8 +127,9 @@ func TestLessorMQ(t *testing.T) {
 	if status, _ := f.do("GET", "/api/lessormq/v1/queues", ""); status != http.StatusUnauthorized || len(f.lessorAsked) != 0 {
 		t.Errorf("before login: %d %d", status, len(f.lessorAsked))
 	}
-	if status, _ := f.do("POST", "/api/login", `{"name": "guido", "password": "a long password"}`); status != http.StatusOK {
-		t.Fatalf("login: %d", status)
+	// The page shows LessorMQ after the login too, not only after a reload.
+	if status, body := f.do("POST", "/api/login", `{"name": "guido", "password": "a long password"}`); status != http.StatusOK || !strings.Contains(body, `"lessormq":true`) {
+		t.Fatalf("login: %d %s", status, body)
 	}
 	if status, body := f.do("GET", "/api/me", ""); status != http.StatusOK || !strings.Contains(body, `"lessormq":true`) {
 		t.Errorf("me: %d %s", status, body)
