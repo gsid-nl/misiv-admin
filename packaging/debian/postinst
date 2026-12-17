@@ -22,6 +22,21 @@ if [ "$1" = configure ]; then
 			echo "  misiv-server key:add misiv-admin > $key && chown misiv-admin: $key && chmod 600 $key"
 		fi
 	fi
+
+	# And one for LessorMQ, made with the key that Misiv server sends with.
+	lkey=/var/lib/misiv-admin/lessormq-key
+	server=/etc/misiv-server/misiv-server.conf
+	if [ ! -e $lkey ] && [ -r $server ]; then
+		url=$(sed -n 's/^ *MISIV_LESSORMQ_URL *= *//p' $server | tail -n 1 | tr -d "\"'")
+		lmq=$(sed -n 's/^ *MISIV_LESSORMQ_KEY *= *//p' $server | tail -n 1 | tr -d "\"'")
+		if [ -n "$url" ] && [ -n "$lmq" ]; then
+			if printf '%s\n' "$lmq" | misiv-admin lessormq:key "$url" >/dev/null 2>&1; then
+				grep -q '^MISIV_ADMIN_APP_LESSORMQ_URL=' $conf || printf 'MISIV_ADMIN_APP_LESSORMQ_URL=%s\n' "$url" >>$conf
+			else
+				echo "Misiv admin has no key for LessorMQ yet: see misiv-admin lessormq:key"
+			fi
+		fi
+	fi
 fi
 
 if [ -d /run/systemd/system ]; then

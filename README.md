@@ -3,11 +3,15 @@
 A web page that shows what a [Misiv server](https://github.com/gsid-nl/misiv-server) does: the mail
 that comes in and goes out, what went to Junk or was refused, deliveries and logins, over the last
 hour up to 90 days, for all domains or one. It also shows the queue: what waits to go out, who sends
-most, and what the server could not take in, and it can try a message again or take it out.
+most, and what the server could not take in, and it can try a message again or take it out. And
+it shows the [LessorMQ](https://lessormq.dev) that the server sends through: what its queues did,
+how long messages waited and ran, its workers and its failed messages, which it can try again or
+delete, and it can pause a queue.
 
 It runs next to the server, as its own small program, and gets everything from the administration
-API of the server with a key of its own. The browser never sees that key: it logs in to Misiv
-admin, which passes on what it asks.
+API of the server and from LessorMQ, with keys of its own. The browser never sees those keys: it
+logs in to Misiv admin, which passes on what it asks. Of LessorMQ it passes on only the queues,
+their history, workers and messages; not its keys or tenants.
 
 ## Installing
 
@@ -24,6 +28,14 @@ one where the server is and put it in `/var/lib/misiv-admin/api-key`:
 
 ```sh
 misiv-server key:add misiv-admin
+```
+
+The package makes the key for LessorMQ too, with the key that Misiv server sends with, and sets
+`MISIV_ADMIN_APP_LESSORMQ_URL`. To do that later, give that key (`MISIV_LESSORMQ_KEY` of Misiv
+server, or another one of its tenant with the scope admin):
+
+```sh
+sudo misiv-admin lessormq:key http://127.0.0.1:8099
 ```
 
 The page is on `127.0.0.1:8094`, without TLS. From your own computer, through SSH:
@@ -45,6 +57,8 @@ In `/etc/misiv-admin/misiv-admin.conf`, or in the environment:
 | `MISIV_ADMIN_APP_API` | `http://127.0.0.1:8091` | the administration API of Misiv server |
 | `MISIV_ADMIN_APP_KEY_FILE` | `DATA_DIR/api-key` | the file with the key for that API |
 | `MISIV_ADMIN_APP_DATA_DIR` | `/var/lib/misiv-admin` | where the people who may log in are kept |
+| `MISIV_ADMIN_APP_LESSORMQ_URL` | | LessorMQ; without it the page has no LessorMQ |
+| `MISIV_ADMIN_APP_LESSORMQ_KEY_FILE` | `DATA_DIR/lessormq-key` | the file with a key of its tenant, with the scope admin |
 
 ## Who may log in
 

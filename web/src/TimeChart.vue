@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
-// Counts over time, one line per series on one scale. A legend names the
+// Figures over time, one line per series on one scale; a gap where a value is unknown. A legend names the
 // series and each line has its name at its end; a crosshair with a tooltip
 // follows the pointer (and the arrow keys once focused). Colours come from
 // --series-N, validated for both themes. The figures are also in the table
@@ -10,7 +10,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 export interface Series {
   name: string
   color: string // a CSS colour, such as var(--series-1)
-  values: number[]
+  values: (number | null)[]
 }
 
 const props = withDefaults(
@@ -20,8 +20,10 @@ const props = withDefaults(
     series: Series[]
     days?: boolean // a point is a day, not a few minutes
     height?: number
+    format?: (v: number) => string // how a value reads; whole numbers when left out
+    total?: boolean // the values add up, so the summary for screen readers gives the total
   }>(),
-  { days: false, height: 140 },
+  { days: false, height: 140, format: undefined, total: true },
 )
 
 const box = ref<HTMLElement | null>(null)
@@ -37,7 +39,7 @@ const n = computed(() => props.times.length)
 const M = computed(() => ({ top: 8, right: endWidth.value, bottom: 22, left: 48 }))
 
 const fmt = new Intl.NumberFormat()
-const format = (v: number) => fmt.format(Math.round(v))
+const format = (v: number) => (props.format ? props.format(v) : fmt.format(Math.round(v)))
 
 // A round top for the scale, so the ticks are whole numbers.
 function nice(v: number): number {
@@ -49,7 +51,7 @@ function nice(v: number): number {
 
 const top = computed(() => {
   let m = 0
-  for (const s of props.series) for (const v of s.values) if (v > m) m = v
+  for (const s of props.series) for (const v of s.values) if (v != null && v > m) m = v
   return nice(m * 1.1)
 })
 const ticks = computed(() => (Number.isInteger(top.value / 2) ? [0, top.value / 2, top.value] : [0, top.value]))
@@ -66,20 +68,35 @@ const x = (i: number) => {
 const y = (v: number) => M.value.top + props.height * (1 - Math.min(v, top.value) / top.value)
 const base = computed(() => M.value.top + props.height)
 
+// Each line is drawn in runs between the gaps; a lone value is a dot.
 const lines = computed(() =>
-  props.series.map((s) => ({
-    name: s.name,
-    color: s.color,
-    d: s.values.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(''),
-  })),
+  props.series.map((s) => {
+    let d = ''
+    const dots: number[] = []
+    s.values.forEach((v, i) => {
+      if (v == null) return
+      const first = i === 0 || s.values[i - 1] == null
+      const last = i === s.values.length - 1 || s.values[i + 1] == null
+      if (first && last) dots.push(i)
+      d += `${first ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`
+    })
+    return { name: s.name, color: s.color, d, dots: dots.map((i) => ({ i, cx: x(i), cy: y(s.values[i]!) })) }
+  }),
 )
+
+const lastKnown = (vals: (number | null)[]) => {
+  for (let i = vals.length - 1; i >= 0; i--) if (vals[i] != null) return vals[i]!
+  return null
+}
 
 // The name of each series at the end of its line, pushed apart so they
 // never overlap.
 const ends = computed(() => {
   if (n.value < 2) return []
   const gap = 13
-  const list = props.series.map((s) => ({ name: s.name, color: s.color, y: y(s.values[n.value - 1] ?? 0) })).sort((a, b) => a.y - b.y)
+  const list = props.series
+    .map((s) => ({ name: s.name, color: s.color, y: y(lastKnown(s.values) ?? 0) }))
+    .sort((a, b) => a.y - b.y)
   for (let i = 1; i < list.length; i++) if (list[i].y - list[i - 1].y < gap) list[i].y = list[i - 1].y + gap
   const over = list.length ? list[list.length - 1].y - base.value : 0
   if (over > 0) for (const e of list) e.y -= over
@@ -135,13 +152,23 @@ const tip = computed(() => {
     left,
     flip: left > width.value / 2,
     time: props.days ? t.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }) : t.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }),
-    rows: props.series.map((s) => ({ name: s.name, color: s.color, value: format(s.values[i] ?? 0), y: y(s.values[i] ?? 0) })),
+    rows: props.series.map((s) => {
+      const v = s.values[i]
+      return { name: s.name, color: s.color, value: v == null ? '–' : format(v), y: v == null ? null : y(v) }
+    }),
   }
 })
 
 const summary = computed(() => {
-  const totals = props.series.map((s) => `${s.name} ${format(s.values.reduce((a, b) => a + b, 0))}`)
-  return `${props.label}, in total: ${totals.join(', ')}`
+  if (props.total) {
+    const totals = props.series.map((s) => `${s.name} ${format(s.values.reduce<number>((a, b) => a + (b ?? 0), 0))}`)
+    return `${props.label}, in total: ${totals.join(', ')}`
+  }
+  const latest = props.series.map((s) => {
+    const v = lastKnown(s.values)
+    return `${s.name} ${v == null ? 'unknown' : format(v)}`
+  })
+  return `${props.label}, the latest: ${latest.join(', ')}`
 })
 </script>
 
@@ -170,13 +197,18 @@ const summary = computed(() => {
           <text v-for="t in ticks" :key="t" :x="M.left - 8" :y="y(t)" text-anchor="end" dominant-baseline="middle">{{ format(t) }}</text>
           <text v-for="l in xLabels" :key="l.i" :x="x(l.i)" :y="base + 16" :text-anchor="l.anchor">{{ l.text }}</text>
         </g>
-        <path v-for="l in lines" :key="l.name" :d="l.d" fill="none" :stroke="l.color" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+        <g v-for="l in lines" :key="l.name">
+          <path :d="l.d" fill="none" :stroke="l.color" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+          <circle v-for="p in l.dots" :key="p.i" :cx="p.cx" :cy="p.cy" r="2.5" :fill="l.color" />
+        </g>
         <g class="fill-foreground text-[0.72rem]">
           <text v-for="e in ends" :key="e.name" :x="width - M.right + 8" :y="e.y" dominant-baseline="middle">{{ e.name }}</text>
         </g>
         <g v-if="tip">
           <line class="stroke-muted-foreground/50 [shape-rendering:crispEdges]" :x1="tip.left" :x2="tip.left" :y1="M.top" :y2="base" />
-          <circle v-for="r in tip.rows" :key="r.name" :cx="tip.left" :cy="r.y" r="4" :fill="r.color" class="stroke-card stroke-2" />
+          <template v-for="r in tip.rows" :key="r.name">
+            <circle v-if="r.y != null" :cx="tip.left" :cy="r.y" r="4" :fill="r.color" class="stroke-card stroke-2" />
+          </template>
         </g>
       </svg>
       <div

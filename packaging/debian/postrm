@@ -7,5 +7,5 @@ fi
 
 if [ "$1" = purge ]; then
 	rm -rf /etc/misiv-admin /var/lib/misiv-admin
-	echo "The key misiv-admin of the administration API is still there: misiv-server key:remove misiv-admin"
+	echo "The keys named misiv-admin are still there: misiv-server key:remove misiv-admin, and the one in LessorMQ"
 fi

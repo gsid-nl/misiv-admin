@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 // Package web serves the page of Misiv admin, logs people in, and passes what the page asks
-// to the administration API of Misiv server, with the key that only this program knows.
+// to the administration API of Misiv server and to LessorMQ, with keys that only this program
+// knows.
 package web
 
 import (
@@ -17,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,10 @@ type Options struct {
 	// API is where the administration API is, and Key the key for it.
 	API *url.URL
 	Key string
+	// LessorMQ is where LessorMQ is, or nil to leave it out, and LessorMQKey a key of the tenant
+	// of Misiv server with the scope admin.
+	LessorMQ    *url.URL
+	LessorMQKey string
 	// Page is the built page (web/dist); nil serves a note in its place.
 	Page    fs.FS
 	Version string
@@ -59,7 +65,7 @@ type session struct {
 
 type server struct {
 	Options
-	proxy *httputil.ReverseProxy
+	proxy, lessorMQ *httputil.ReverseProxy
 
 	mu       sync.Mutex
 	sessions map[[32]byte]*session
@@ -69,31 +75,41 @@ type server struct {
 // New makes the handler of the page.
 func New(o Options) http.Handler {
 	s := &server{Options: o, sessions: map[[32]byte]*session{}, failures: map[string][]time.Time{}}
-	s.proxy = &httputil.ReverseProxy{
-		Rewrite: func(r *httputil.ProxyRequest) {
-			r.Out.URL.Scheme, r.Out.URL.Host = o.API.Scheme, o.API.Host
-			r.Out.URL.Path = strings.TrimPrefix(r.In.URL.Path, "/api")
-			r.Out.URL.RawPath = ""
-			r.Out.Host = o.API.Host
-			r.Out.Header.Del("Cookie")
-			r.Out.Header.Del(requestedBy)
-			r.Out.Header.Set("Authorization", "Bearer "+o.Key)
-		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			o.Log.Error("the administration API does not answer", "api", o.API.String(), "error", err)
-			problem(w, http.StatusBadGateway, "Misiv server does not answer: is its role admin running, and is MISIV_ADMIN_APP_API right?")
-		},
+	s.proxy = proxy(o.API, o.Key, "/api", o.Log, "Misiv server does not answer: is its role admin running, and is MISIV_ADMIN_APP_API right?")
+	if o.LessorMQ != nil {
+		s.lessorMQ = proxy(o.LessorMQ, o.LessorMQKey, "/api/lessormq", o.Log, "LessorMQ does not answer: is it running, and is MISIV_ADMIN_APP_LESSORMQ_URL right?")
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/login", s.login)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("/api/v1/", s.api)
+	mux.HandleFunc("/api/lessormq/", s.lessor)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "there is nothing at "+r.Method+" "+r.URL.Path)
 	})
 	mux.HandleFunc("/", s.page)
 	return headers(mux)
+}
+
+// proxy passes requests on to target, without the prefix of their path, with key and without
+// the cookies of the browser.
+func proxy(target *url.URL, key, prefix string, log *slog.Logger, down string) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = target.Scheme, target.Host
+			r.Out.URL.Path = strings.TrimPrefix(r.In.URL.Path, prefix)
+			r.Out.URL.RawPath = strings.TrimPrefix(r.In.URL.RawPath, prefix)
+			r.Out.Host = target.Host
+			r.Out.Header.Del("Cookie")
+			r.Out.Header.Del(requestedBy)
+			r.Out.Header.Set("Authorization", "Bearer "+key)
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			log.Error("no answer", "to", target.String(), "error", err)
+			problem(w, http.StatusBadGateway, down)
+		},
+	}
 }
 
 // headers adds what every answer needs: the page loads nothing from elsewhere, and is never in
@@ -231,24 +247,58 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]string{"name": one.name, "version": s.Version})
+	json.NewEncoder(w).Encode(map[string]any{"name": one.name, "version": s.Version, "lessormq": s.lessorMQ != nil})
+}
+
+// allowed checks who asks, and that a change comes from the page. It logs every change.
+func (s *server) allowed(w http.ResponseWriter, r *http.Request) bool {
+	one := s.session(r)
+	if one == nil {
+		problem(w, http.StatusUnauthorized, "log in first")
+		return false
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return true
+	}
+	if r.Header.Get(requestedBy) == "" {
+		problem(w, http.StatusForbidden, "a change needs the header "+requestedBy)
+		return false
+	}
+	s.Log.Info("change", "name", one.name, "method", r.Method, "path", r.URL.Path)
+	return true
 }
 
 // api passes a request to the administration API.
 func (s *server) api(w http.ResponseWriter, r *http.Request) {
-	one := s.session(r)
-	if one == nil {
-		problem(w, http.StatusUnauthorized, "log in first")
+	if s.allowed(w, r) {
+		s.proxy.ServeHTTP(w, r)
+	}
+}
+
+// lessorMQPaths are what the page may do in LessorMQ: look at the queues, their workers,
+// history and messages, pause and resume a queue, and replay or delete failed messages. Not the
+// keys or the tenant.
+var lessorMQPaths = map[string]*regexp.Regexp{
+	http.MethodGet:    regexp.MustCompile(`^/v1/(queues|history|tenant|messages/[^/]+|queues/[^/]+(/(workers|messages|history))?)$`),
+	http.MethodPatch:  regexp.MustCompile(`^/v1/queues/[^/]+$`),
+	http.MethodPost:   regexp.MustCompile(`^/v1/(messages/[^/]+/replay|queues/[^/]+/(replay|purge))$`),
+	http.MethodDelete: regexp.MustCompile(`^/v1/messages/[^/]+$`),
+}
+
+// lessor passes a request to LessorMQ.
+func (s *server) lessor(w http.ResponseWriter, r *http.Request) {
+	if s.lessorMQ == nil {
+		problem(w, http.StatusNotFound, "LessorMQ is not set up: see MISIV_ADMIN_APP_LESSORMQ_URL")
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get(requestedBy) == "" {
-		problem(w, http.StatusForbidden, "a change needs the header "+requestedBy)
+	if !s.allowed(w, r) {
 		return
 	}
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		s.Log.Info("change", "name", one.name, "method", r.Method, "path", r.URL.Path)
+	if re := lessorMQPaths[r.Method]; re == nil || !re.MatchString(strings.TrimPrefix(r.URL.EscapedPath(), "/api/lessormq")) {
+		problem(w, http.StatusForbidden, "the page does not do "+r.Method+" "+r.URL.Path+" in LessorMQ")
+		return
 	}
-	s.proxy.ServeHTTP(w, r)
+	s.lessorMQ.ServeHTTP(w, r)
 }
 
 // page serves the files of the page, and index.html for every path the page knows itself.

@@ -7,8 +7,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +28,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/gsid-nl/misiv-admin/internal/config"
+	"github.com/gsid-nl/misiv-admin/internal/files"
 	"github.com/gsid-nl/misiv-admin/internal/users"
 	webserver "github.com/gsid-nl/misiv-admin/internal/web"
 	"github.com/gsid-nl/misiv-admin/web"
@@ -42,6 +45,8 @@ const usage = `misiv-admin [--config FILE] COMMAND
                     give somebody another password
   user:remove NAME  take somebody away
   user:list         who may log in
+  lessormq:key URL  make a key for the LessorMQ at URL, with a key of its tenant that has
+                    the scope admin on stdin (MISIV_LESSORMQ_KEY of Misiv server)
   version           the version
 `
 
@@ -63,7 +68,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	if len(rest) > 0 {
 		command, rest = rest[0], rest[1:]
 	}
-	wants := map[string]int{"serve": 0, "user:add": 1, "user:password": 1, "user:remove": 1, "user:list": 0, "version": 0}
+	wants := map[string]int{"serve": 0, "user:add": 1, "user:password": 1, "user:remove": 1, "user:list": 0, "lessormq:key": 1, "version": 0}
 	n, known := wants[command]
 	if !known || len(rest) != n {
 		return fmt.Errorf("%q is not a command\n\n%s", strings.Join(flags.Args(), " "), usage)
@@ -102,6 +107,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 			fmt.Fprintln(stdout, name)
 		}
 		return nil
+	case "lessormq:key":
+		return lessorMQKey(ctx, rest[0], c.LessorMQKeyFile, stdin, stdout)
 	}
 	return serve(ctx, c, people)
 }
@@ -141,6 +148,48 @@ func newPassword(stdin io.Reader) (pw string, made bool, err error) {
 	return pw, false, nil
 }
 
+// lessorMQKey makes a key of its own for misiv-admin in the tenant of Misiv server, with the
+// scope admin, and keeps it in file.
+func lessorMQKey(ctx context.Context, address, file string, stdin io.Reader, stdout io.Writer) error {
+	line, err := bufio.NewReader(stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	admin := strings.TrimSpace(line)
+	if admin == "" {
+		return errors.New("give a key of the tenant with the scope admin on stdin")
+	}
+	body, _ := json.Marshal(map[string]any{"name": "misiv-admin", "scopes": []string{"admin"}})
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	r, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(address, "/")+"/v1/api-keys", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	r.Header.Set("Authorization", "Bearer "+admin)
+	r.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(r)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var out struct {
+		Secret string `json:"secret"`
+		Detail string `json:"detail"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out); err != nil && res.StatusCode == http.StatusCreated {
+		return fmt.Errorf("LessorMQ: %w", err)
+	}
+	if res.StatusCode != http.StatusCreated || out.Secret == "" {
+		return fmt.Errorf("LessorMQ made no key: %s %s", res.Status, out.Detail)
+	}
+	if err := files.Write(file, []byte(out.Secret+"\n")); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "The key is in %s. Set MISIV_ADMIN_APP_LESSORMQ_URL=%s if it is not yet, and restart misiv-admin.\n", file, address)
+	return nil
+}
+
 func serve(ctx context.Context, c config.Config, people *users.Store) error {
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	key, err := os.ReadFile(c.KeyFile)
@@ -150,9 +199,16 @@ func serve(ctx context.Context, c config.Config, people *users.Store) error {
 	if len(people.Names()) == 0 {
 		log.Warn("nobody can log in yet: add somebody with misiv-admin user:add NAME")
 	}
-	handler := webserver.New(webserver.Options{
-		Users: people, API: c.API, Key: strings.TrimSpace(string(key)), Page: web.Page(), Version: version, Log: log,
-	})
+	o := webserver.Options{Users: people, API: c.API, Key: strings.TrimSpace(string(key)), Page: web.Page(), Version: version, Log: log}
+	if c.LessorMQ != nil {
+		key, err := os.ReadFile(c.LessorMQKeyFile)
+		if err != nil {
+			log.Warn("LessorMQ is left out: there is no key for it; make one with misiv-admin lessormq:key", "error", err)
+		} else {
+			o.LessorMQ, o.LessorMQKey = c.LessorMQ, strings.TrimSpace(string(key))
+		}
+	}
+	handler := webserver.New(o)
 	listener, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		return err
@@ -166,7 +222,11 @@ func serve(ctx context.Context, c config.Config, people *users.Store) error {
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
-	log.Info("started", "version", version, "listen", listener.Addr().String(), "api", c.API.String())
+	lessorMQ := "none"
+	if o.LessorMQ != nil {
+		lessorMQ = o.LessorMQ.String()
+	}
+	log.Info("started", "version", version, "listen", listener.Addr().String(), "api", c.API.String(), "lessormq", lessorMQ)
 	if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

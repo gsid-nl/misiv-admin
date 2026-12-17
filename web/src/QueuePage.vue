@@ -92,7 +92,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
     <Notice v-if="error" kind="bad" title="That did not work">{{ error }}</Notice>
     <Notice v-if="done" kind="ok">{{ done }}</Notice>
 
-    <div v-if="totals && totals.messages" class="grid items-start gap-6 lg:grid-cols-2">
+    <div v-if="totals && totals.messages" class="grid items-start gap-6 xl:grid-cols-2">
       <Card>
         <CardHeader>
           <CardTitle>Accounts with most</CardTitle>

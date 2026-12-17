@@ -199,7 +199,7 @@ const domainNames = computed(() => domains.value.map((d) => d.domain).sort())
 
     <Notice v-if="error" kind="bad" title="The figures did not come">{{ error }}</Notice>
 
-    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
       <div v-for="t in tiles" :key="t.label" class="rounded-lg border bg-card p-3">
         <div class="text-xs text-muted-foreground">{{ t.label }}</div>
         <div class="text-2xl font-semibold tabular-nums">{{ t.value }}</div>
@@ -214,12 +214,12 @@ const domainNames = computed(() => domains.value.map((d) => d.domain).sort())
     </div>
 
     <Card>
-      <CardContent class="grid gap-8 lg:grid-cols-2">
+      <CardContent class="grid gap-8 lg:grid-cols-2 2xl:grid-cols-3">
         <TimeChart v-for="c in charts" :key="c.label" :label="c.label" :times="times" :series="c.series" :days="perDay" />
       </CardContent>
     </Card>
 
-    <div class="grid items-start gap-6 lg:grid-cols-2">
+    <div class="grid items-start gap-6 xl:grid-cols-2">
       <Card>
         <CardHeader><CardTitle>Every counter</CardTitle></CardHeader>
         <CardContent>

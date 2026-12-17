@@ -7,13 +7,17 @@ import ThemeSwitch from './ThemeSwitch.vue'
 import LoginForm from './LoginForm.vue'
 import OverviewPage from './OverviewPage.vue'
 import QueuePage from './QueuePage.vue'
+import LessorPage from './LessorPage.vue'
 import { logout, me, server, session, type Server } from './api'
 
 // The page: the login form, or the header with the pages under it. The page
 // that shows is in the address (#queue), so a reload keeps it.
 
-type Page = 'overview' | 'queue'
-const fromHash = (): Page => (location.hash === '#queue' ? 'queue' : 'overview')
+type Page = 'overview' | 'queue' | 'lessormq'
+const fromHash = (): Page => {
+  const h = location.hash.slice(1)
+  return h === 'queue' || h === 'lessormq' ? h : 'overview'
+}
 const page = ref<Page>(fromHash())
 watch(page, (p) => history.replaceState(null, '', p === 'overview' ? location.pathname : `#${p}`))
 window.addEventListener('hashchange', () => (page.value = fromHash()))
@@ -53,7 +57,7 @@ async function out() {
     <LoginForm v-if="!session" />
     <div v-else class="min-h-dvh">
       <header class="border-b bg-card">
-        <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3">
+        <div class="flex w-full flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6">
           <div class="min-w-0">
             <div class="font-semibold">Misiv <span class="text-primary">admin</span></div>
             <div v-if="info" class="truncate text-xs text-muted-foreground">
@@ -66,6 +70,7 @@ async function out() {
             :options="[
               { value: 'overview', label: 'Overview' },
               { value: 'queue', label: 'Queue' },
+              ...(session.lessormq ? [{ value: 'lessormq' as const, label: 'LessorMQ' }] : []),
             ]"
           />
           <div class="ml-auto flex items-center gap-3">
@@ -75,9 +80,10 @@ async function out() {
           </div>
         </div>
       </header>
-      <main class="mx-auto max-w-7xl px-4 py-6">
-        <OverviewPage v-if="page === 'overview'" @queue="page = 'queue'" />
-        <QueuePage v-else />
+      <main class="w-full px-4 py-6 sm:px-6">
+        <QueuePage v-if="page === 'queue'" />
+        <LessorPage v-else-if="page === 'lessormq' && session.lessormq" />
+        <OverviewPage v-else @queue="page = 'queue'" />
       </main>
     </div>
   </template>

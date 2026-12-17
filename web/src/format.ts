@@ -35,3 +35,12 @@ export function since(iso: string, now = Date.now()): string {
 
 // A day as YYYY-MM-DD in UTC, as the statistics have them.
 export const day = (d: Date) => d.toISOString().slice(0, 10)
+
+// A duration in seconds, in the unit that reads best.
+export function seconds(s: number): string {
+  if (s < 1) return `${Math.round(s * 1000)} ms`
+  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`
+  if (s < 3600) return `${Math.round(s / 60)} min`
+  if (s < 86400) return `${(s / 3600).toFixed(s < 36000 ? 1 : 0)} h`
+  return `${(s / 86400).toFixed(1)} d`
+}

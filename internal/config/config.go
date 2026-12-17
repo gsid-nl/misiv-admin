@@ -30,6 +30,10 @@ type Config struct {
 	// KeyFile has the key for that API, DataDir the people who may log in.
 	KeyFile string
 	DataDir string
+	// LessorMQ is the LessorMQ that Misiv server sends through, or nil to leave it out, and
+	// LessorMQKeyFile has a key of its tenant with the scope admin.
+	LessorMQ        *url.URL
+	LessorMQKeyFile string
 }
 
 var defaults = map[string]string{
@@ -37,6 +41,9 @@ var defaults = map[string]string{
 	"MISIV_ADMIN_APP_API":      "http://127.0.0.1:8091",
 	"MISIV_ADMIN_APP_KEY_FILE": "",
 	"MISIV_ADMIN_APP_DATA_DIR": "/var/lib/misiv-admin",
+
+	"MISIV_ADMIN_APP_LESSORMQ_URL":      "",
+	"MISIV_ADMIN_APP_LESSORMQ_KEY_FILE": "",
 }
 
 // Load reads the configuration from a file, or DefaultFile when path is empty, and the
@@ -105,6 +112,18 @@ func parse(values map[string]string) (Config, error) {
 	}
 	if c.KeyFile == "" {
 		c.KeyFile = filepath.Join(c.DataDir, "api-key")
+	}
+	if value := values["MISIV_ADMIN_APP_LESSORMQ_URL"]; value != "" {
+		u, err := url.Parse(value)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" && u.Path != "/" {
+			return Config{}, fmt.Errorf("MISIV_ADMIN_APP_LESSORMQ_URL is the address of LessorMQ, such as http://127.0.0.1:8099")
+		}
+		u.Path = ""
+		c.LessorMQ = u
+	}
+	c.LessorMQKeyFile = values["MISIV_ADMIN_APP_LESSORMQ_KEY_FILE"]
+	if c.LessorMQKeyFile == "" {
+		c.LessorMQKeyFile = filepath.Join(c.DataDir, "lessormq-key")
 	}
 	return c, nil
 }

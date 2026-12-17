@@ -7,6 +7,7 @@ import { ref } from 'vue'
 export interface Session {
   name: string
   version: string
+  lessormq?: boolean // LessorMQ is set up, so its page is there
 }
 
 // Who is logged in; null shows the login form. A 401 from any call clears it.
@@ -44,8 +45,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }
   if (!res.ok) {
     if (res.status === 401 && path !== '/api/login') session.value = null
-    const err = (data ?? {}) as { error?: string; message?: string }
-    throw new ApiError(res.status, err.error ?? 'failed', err.message ?? `${res.status} ${res.statusText}`)
+    // Misiv server and misiv-admin say error and message; LessorMQ code and detail (RFC 9457).
+    const err = (data ?? {}) as { error?: string; message?: string; code?: string; detail?: string; title?: string }
+    throw new ApiError(res.status, err.error ?? err.code ?? 'failed', err.message ?? err.detail ?? err.title ?? `${res.status} ${res.statusText}`)
   }
   return data as T
 }
@@ -146,3 +148,96 @@ export const removeWaiting = (id: number) => call<void>('DELETE', `/api/v1/queue
 export const failed = () => get<{ messages: Failed[] }>('/api/v1/queue/failed')
 export const retryFailed = (name: string) => call<unknown>('POST', `/api/v1/queue/failed/${encodeURIComponent(name)}/retry`)
 export const removeFailed = (name: string) => call<void>('DELETE', `/api/v1/queue/failed/${encodeURIComponent(name)}`)
+
+// LessorMQ, through misiv-admin, with a key of the tenant of Misiv server.
+export type Period = '1h' | '6h' | '24h' | '7d'
+
+export interface Durations {
+  avg: number
+  p50: number
+  p95: number
+  max: number
+}
+
+export interface Figures {
+  published: number
+  completed: number
+  dead_lettered: number
+  wait_seconds: Durations | null
+  run_seconds: Durations | null
+}
+
+export interface History {
+  queue: string | null
+  period: Period
+  bucket_seconds: number
+  from: string
+  to: string
+  totals: Figures
+  buckets: (Figures & { at: string })[]
+}
+
+export interface LessorQueue {
+  name: string
+  paused_at: string | null
+  settings: { paused: boolean; max_attempts: number; lease_seconds: number }
+  stats: {
+    ready: number
+    delayed: number
+    processing: number
+    completed: number
+    failed: number
+    oldest_ready_seconds: number
+    oldest_processing_seconds: number
+    workers: number
+  }
+}
+
+export interface LessorWorker {
+  consumer: string
+  last_claim_at: string | null
+  waiting: boolean
+  processing: number
+  client: string | null
+  address: string | null
+  active: boolean
+}
+
+export interface LessorError {
+  type: string
+  message: string
+  at: string
+  attempt: number
+  permanent: boolean
+  expired?: boolean
+  route?: string | null
+  consumer?: string | null
+}
+
+export interface LessorMessage {
+  id: string
+  queue: string
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  body: unknown
+  attempts: number
+  max_attempts: number
+  available_at: string
+  created_at: string
+  failed_at: string | null
+  completed_at: string | null
+  last_error: LessorError | null
+}
+
+const L = '/api/lessormq/v1'
+const q = encodeURIComponent
+
+export const lessorQueues = () => get<{ items: LessorQueue[] }>(`${L}/queues`)
+export const lessorHistory = (period: Period, queue?: string) => get<History>(queue ? `${L}/queues/${q(queue)}/history?period=${period}` : `${L}/history?period=${period}`)
+export const lessorWorkers = (queue: string) => get<{ items: LessorWorker[] }>(`${L}/queues/${q(queue)}/workers`)
+export const lessorMessages = (queue: string, status: LessorMessage['status'], cursor?: string) =>
+  get<{ items: LessorMessage[]; next_cursor: string | null }>(`${L}/queues/${q(queue)}/messages${query({ status, limit: '50', cursor })}`)
+export const lessorPause = (queue: string, paused: boolean) => call<LessorQueue>('PATCH', `${L}/queues/${q(queue)}`, { paused })
+export const lessorReplay = (id: string) => call<unknown>('POST', `${L}/messages/${q(id)}/replay`)
+export const lessorDelete = (id: string) => call<void>('DELETE', `${L}/messages/${q(id)}`)
+export const lessorReplayFailed = (queue: string) => call<{ count: number }>('POST', `${L}/queues/${q(queue)}/replay`, { status: 'failed' })
+export const lessorPurgeFailed = (queue: string) => call<{ count: number }>('POST', `${L}/queues/${q(queue)}/purge`, { status: 'failed' })

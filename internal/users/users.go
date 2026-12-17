@@ -11,14 +11,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode"
 
+	"github.com/gsid-nl/misiv-admin/internal/files"
 	"github.com/gsid-nl/misiv-admin/internal/password"
 )
 
@@ -188,33 +187,13 @@ func (s *Store) Stamp(name string) string {
 	return ""
 }
 
-// save writes the list, and uses it once it is on the disk. Made by root (sudo misiv-admin
-// user:add), the file still belongs to whoever has the folder, so the server can read it.
+// save writes the list, and uses it once it is on the disk.
 func (s *Store) save(list []user) error {
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Dir(s.path), ".users-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	if err := sameOwner(f); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		f.Close()
-		return err
-	}
-	if err := errors.Join(f.Sync(), f.Close()); err != nil {
-		return err
-	}
-	if err := os.Rename(f.Name(), s.path); err != nil {
+	if err := files.Write(s.path, append(data, '\n')); err != nil {
 		return err
 	}
 	s.list = list
@@ -222,20 +201,4 @@ func (s *Store) save(list []user) error {
 		s.mod, s.size = info.ModTime(), info.Size()
 	}
 	return nil
-}
-
-// sameOwner gives a new file the owner of its folder, when root makes it.
-func sameOwner(f *os.File) error {
-	if os.Geteuid() != 0 {
-		return nil
-	}
-	info, err := os.Stat(filepath.Dir(f.Name()))
-	if err != nil {
-		return err
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
-	}
-	return f.Chown(int(st.Uid), int(st.Gid))
 }

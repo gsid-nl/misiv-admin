@@ -24,8 +24,8 @@ type fixture struct {
 	client *http.Client
 	// users is the file with the people who may log in.
 	users string
-	// asked are the requests the administration API got.
-	asked []*http.Request
+	// asked are the requests the administration API got, and lessorAsked those of LessorMQ.
+	asked, lessorAsked []*http.Request
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -36,6 +36,13 @@ func newFixture(t *testing.T) *fixture {
 		io.WriteString(w, `{"path": "`+r.URL.Path+`"}`)
 	}))
 	t.Cleanup(api.Close)
+	lessor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.lessorAsked = append(f.lessorAsked, r)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"path": "`+r.URL.EscapedPath()+`"}`)
+	}))
+	t.Cleanup(lessor.Close)
+	lessorURL, _ := url.Parse(lessor.URL)
 	f.users = filepath.Join(t.TempDir(), "users.json")
 	people, err := users.Open(f.users)
 	if err != nil {
@@ -48,7 +55,7 @@ func newFixture(t *testing.T) *fixture {
 	page := fstest.MapFS{"index.html": {Data: []byte("<!DOCTYPE html>the page")}, "assets/app-1234.js": {Data: []byte("app()")}}
 	// httptest serves on 127.0.0.1, where a browser takes a __Host- cookie without HTTPS. The
 	// jar of Go does not, so the test uses TLS.
-	server := httptest.NewTLSServer(New(Options{Users: people, API: apiURL, Key: "the-key", Page: page, Version: "1.0", Log: slog.New(slog.NewTextHandler(t.Output(), nil))}))
+	server := httptest.NewTLSServer(New(Options{Users: people, API: apiURL, Key: "the-key", LessorMQ: lessorURL, LessorMQKey: "the-lessormq-key", Page: page, Version: "1.0", Log: slog.New(slog.NewTextHandler(t.Output(), nil))}))
 	t.Cleanup(server.Close)
 	f.url, f.client = server.URL, server.Client()
 	f.client.Jar, _ = cookiejar.New(nil)
@@ -112,6 +119,49 @@ func TestLogin(t *testing.T) {
 	}
 	if status, _ := f.do("GET", "/api/v1/stats", ""); status != http.StatusUnauthorized {
 		t.Errorf("the API after logout: %d", status)
+	}
+}
+
+func TestLessorMQ(t *testing.T) {
+	f := newFixture(t)
+	if status, _ := f.do("GET", "/api/lessormq/v1/queues", ""); status != http.StatusUnauthorized || len(f.lessorAsked) != 0 {
+		t.Errorf("before login: %d %d", status, len(f.lessorAsked))
+	}
+	if status, _ := f.do("POST", "/api/login", `{"name": "guido", "password": "a long password"}`); status != http.StatusOK {
+		t.Fatalf("login: %d", status)
+	}
+	if status, body := f.do("GET", "/api/me", ""); status != http.StatusOK || !strings.Contains(body, `"lessormq":true`) {
+		t.Errorf("me: %d %s", status, body)
+	}
+	if status, body := f.do("GET", "/api/lessormq/v1/queues/misiv.out/history?period=1h", ""); status != http.StatusOK || !strings.Contains(body, `"/v1/queues/misiv.out/history"`) {
+		t.Errorf("history: %d %s", status, body)
+	}
+	asked := f.lessorAsked[len(f.lessorAsked)-1]
+	if asked.Header.Get("Authorization") != "Bearer the-lessormq-key" || asked.Header.Get("Cookie") != "" || asked.URL.Query().Get("period") != "1h" {
+		t.Errorf("LessorMQ got %v %v", asked.Header, asked.URL)
+	}
+	for _, c := range []struct {
+		method, path string
+		status       int
+	}{
+		{"POST", "/api/lessormq/v1/messages/01J/replay", http.StatusOK},
+		{"PATCH", "/api/lessormq/v1/queues/misiv.out", http.StatusOK},
+		{"POST", "/api/lessormq/v1/queues/misiv.out/purge", http.StatusOK},
+		{"DELETE", "/api/lessormq/v1/messages/01J", http.StatusOK},
+		// The keys and the tenants are not for the page; nor is a name with a slash in it.
+		{"GET", "/api/lessormq/v1/api-keys", http.StatusForbidden},
+		{"POST", "/api/lessormq/v1/api-keys", http.StatusForbidden},
+		{"GET", "/api/lessormq/v1/tenants", http.StatusForbidden},
+		{"PATCH", "/api/lessormq/v1/tenant", http.StatusForbidden},
+		{"DELETE", "/api/lessormq/v1/messages/a%2F..%2F..%2Fapi-keys", http.StatusOK},
+		{"GET", "/api/lessormq/v1/queues/a%2Fb/c/workers", http.StatusForbidden},
+	} {
+		if status, body := f.do(c.method, c.path, "", "X-Misiv-Admin", "1"); status != c.status {
+			t.Errorf("%s %s: %d %s", c.method, c.path, status, body)
+		}
+	}
+	if got := f.lessorAsked[len(f.lessorAsked)-1].URL.EscapedPath(); got != "/v1/messages/a%2F..%2F..%2Fapi-keys" {
+		t.Errorf("LessorMQ got the path %s", got)
 	}
 }
 
