@@ -7,6 +7,8 @@ import { defineConfig } from 'vite'
 // and Vite sends /api there. In a build, misiv-admin serves dist/ itself.
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
+  // Relative paths: the page can be in a folder of a web server.
+  base: './',
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },

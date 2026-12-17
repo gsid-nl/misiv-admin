@@ -1,6 +1,8 @@
 import { ref } from 'vue'
 
-// Everything the page asks goes to misiv-admin under /api. What starts with
+// Everything the page asks goes to misiv-admin under api/, relative to the
+// page, so it also works behind a web server that puts it in a folder
+// (https://mail.example.com/misiv-admin/). What starts with
 // /api/v1 is the administration API of Misiv server, which misiv-admin passes
 // on with its own key; the page never sees that key.
 
@@ -44,7 +46,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     // Not JSON: an error page of a proxy in between.
   }
   if (!res.ok) {
-    if (res.status === 401 && path !== '/api/login') session.value = null
+    if (res.status === 401 && path !== 'api/login') session.value = null
     // Misiv server and misiv-admin say error and message; LessorMQ code and detail (RFC 9457).
     const err = (data ?? {}) as { error?: string; message?: string; code?: string; detail?: string; title?: string }
     throw new ApiError(res.status, err.error ?? err.code ?? 'failed', err.message ?? err.detail ?? err.title ?? `${res.status} ${res.statusText}`)
@@ -54,16 +56,16 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 const get = <T>(path: string) => call<T>('GET', path)
 
-export const login = (name: string, password: string) => call<Session>('POST', '/api/login', { name, password })
-export const logout = () => call<void>('POST', '/api/logout')
-export const me = () => get<Session>('/api/me')
+export const login = (name: string, password: string) => call<Session>('POST', 'api/login', { name, password })
+export const logout = () => call<void>('POST', 'api/logout')
+export const me = () => get<Session>('api/me')
 
 export interface Server {
   hostname: string
   version: string
   sends: boolean
 }
-export const server = () => get<Server>('/api/v1/server')
+export const server = () => get<Server>('api/v1/server')
 
 // Statistics: a number per counter name; a counter that is 0 is left out.
 export type Counts = Record<string, number>
@@ -95,9 +97,9 @@ function query(q: Record<string, string | undefined>): string {
   return s ? `?${s}` : ''
 }
 
-export const statDays = (from: string, to: string, domain?: string) => get<StatDays>(`/api/v1/stats${query({ from, to, domain })}`)
-export const statMinutes = (from: string, to: string) => get<StatMinutes>(`/api/v1/stats/minutes${query({ from, to })}`)
-export const statDomains = (from: string, to: string) => get<StatDomains>(`/api/v1/stats/domains${query({ from, to })}`)
+export const statDays = (from: string, to: string, domain?: string) => get<StatDays>(`api/v1/stats${query({ from, to, domain })}`)
+export const statMinutes = (from: string, to: string) => get<StatMinutes>(`api/v1/stats/minutes${query({ from, to })}`)
+export const statDomains = (from: string, to: string) => get<StatDomains>(`api/v1/stats/domains${query({ from, to })}`)
 
 // The queue: what goes out and is not everywhere yet.
 export interface Recipient {
@@ -140,14 +142,14 @@ export interface Failed {
   recipients: string[]
 }
 
-export const queue = (after?: string) => get<{ messages: Waiting[]; next: string | null }>(`/api/v1/queue${query({ after })}`)
-export const queueTotals = () => get<QueueTotals>('/api/v1/queue/totals')
-export const retryWaiting = (id: number) => call<unknown>('POST', `/api/v1/queue/${id}/retry`)
-export const removeWaiting = (id: number) => call<void>('DELETE', `/api/v1/queue/${id}`)
+export const queue = (after?: string) => get<{ messages: Waiting[]; next: string | null }>(`api/v1/queue${query({ after })}`)
+export const queueTotals = () => get<QueueTotals>('api/v1/queue/totals')
+export const retryWaiting = (id: number) => call<unknown>('POST', `api/v1/queue/${id}/retry`)
+export const removeWaiting = (id: number) => call<void>('DELETE', `api/v1/queue/${id}`)
 
-export const failed = () => get<{ messages: Failed[] }>('/api/v1/queue/failed')
-export const retryFailed = (name: string) => call<unknown>('POST', `/api/v1/queue/failed/${encodeURIComponent(name)}/retry`)
-export const removeFailed = (name: string) => call<void>('DELETE', `/api/v1/queue/failed/${encodeURIComponent(name)}`)
+export const failed = () => get<{ messages: Failed[] }>('api/v1/queue/failed')
+export const retryFailed = (name: string) => call<unknown>('POST', `api/v1/queue/failed/${encodeURIComponent(name)}/retry`)
+export const removeFailed = (name: string) => call<void>('DELETE', `api/v1/queue/failed/${encodeURIComponent(name)}`)
 
 // LessorMQ, through misiv-admin, with a key of the tenant of Misiv server.
 export type Period = '1h' | '6h' | '24h' | '7d'
@@ -228,7 +230,7 @@ export interface LessorMessage {
   last_error: LessorError | null
 }
 
-const L = '/api/lessormq/v1'
+const L = 'api/lessormq/v1'
 const q = encodeURIComponent
 
 export const lessorQueues = () => get<{ items: LessorQueue[] }>(`${L}/queues`)

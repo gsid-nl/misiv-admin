@@ -44,8 +44,18 @@ The page is on `127.0.0.1:8094`, without TLS. From your own computer, through SS
 ssh -L 8094:127.0.0.1:8094 mail.example.com
 ```
 
-and then open http://localhost:8094. A web server with TLS in front of it works too; it has to
-send `X-Real-IP`, which Misiv admin uses to slow down wrong passwords.
+and then open http://localhost:8094. A web server with TLS in front of it works too, also in a
+folder. It has to send `X-Real-IP`, which Misiv admin uses to slow down wrong passwords. With nginx:
+
+```nginx
+location = /misiv-admin {
+    return 301 https://$host/misiv-admin/;
+}
+location ^~ /misiv-admin/ {
+    proxy_pass http://127.0.0.1:8094/;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
 
 ## Settings
 
