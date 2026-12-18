@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import Segmented from './components/Segmented.vue'
 import Notice from './components/Notice.vue'
@@ -168,26 +168,37 @@ const charts = computed(() => [
 // panels shown there do not come again further down.
 const view = computed(() => panels(totals.value))
 const panel = (title: string) => view.value.panels.find((p) => p.title === title)?.rows ?? []
-const UNDER_CHARTS = ['Coming in', 'Refused', 'Logins and connections']
+const UNDER_CHARTS = ['Coming in', 'Refused', 'Delivery', 'Logins and connections']
+const more = computed(() => view.value.panels.some((p) => !UNDER_CHARTS.includes(p.title)) || view.value.other.length > 0)
 
+// The pie has the same three as the line chart of the logins, in the same
+// colours; the right ones per way in and the connections come under it.
 const loginSlices = computed<Slice[]>(() => {
   const c = totals.value
   return [
-    { name: 'IMAP', value: sum(c, 'logins.imap'), color: 'var(--series-1)', key: 'logins.imap' },
-    { name: 'To send (465, 587)', value: sum(c, 'logins.submission'), color: 'var(--series-2)', key: 'logins.submission' },
-    { name: 'JMAP', value: sum(c, 'logins.jmap'), color: 'var(--series-3)', key: 'logins.jmap' },
-    { name: 'Wrong password', value: sum(c, 'logins.failed'), color: 'var(--bad)', key: 'logins.failed' },
-    { name: 'Blocked: tried too often', value: sum(c, 'logins.blocked'), color: 'var(--warn)', key: 'logins.blocked' },
+    { name: 'Right password', value: sum(c, 'logins.imap', 'logins.submission', 'logins.jmap'), color: 'var(--series-1)', key: 'logins.imap + logins.submission + logins.jmap' },
+    { name: 'Wrong password', value: sum(c, 'logins.failed'), color: 'var(--series-2)', key: 'logins.failed' },
+    { name: 'Blocked', value: sum(c, 'logins.blocked'), color: 'var(--series-3)', key: 'logins.blocked' },
   ]
 })
-const connections = computed(() =>
-  [
-    { name: 'IMAP connections', key: 'imap.connections' },
-    { name: 'Connections to change Sieve filters', key: 'managesieve.connections' },
-  ]
-    .map((c) => ({ ...c, value: sum(totals.value, c.key) }))
-    .filter((c) => c.value),
+const figures = (list: { name: string; key: string }[]) =>
+  list.map((f) => ({ ...f, value: sum(totals.value, f.key) })).filter((f) => f.value)
+const loginWays = computed(() =>
+  figures([
+    { name: 'IMAP', key: 'logins.imap' },
+    { name: 'To send (465, 587)', key: 'logins.submission' },
+    { name: 'JMAP', key: 'logins.jmap' },
+  ]),
 )
+const connections = computed(() =>
+  figures([
+    { name: 'IMAP', key: 'imap.connections' },
+    { name: 'To change Sieve filters', key: 'managesieve.connections' },
+  ]),
+)
+
+// What a point of a chart is.
+const per = computed(() => ({ hour: 'per minute', day: 'per 10 minutes' })[range.value as 'hour' | 'day'] ?? 'per day')
 
 // What SPF, DKIM, DMARC and ARC said, in stacked bars on one scale.
 const CHECK_LOOK: Record<CheckResult, { name: string; color: string }> = {
@@ -196,15 +207,30 @@ const CHECK_LOOK: Record<CheckResult, { name: string; color: string }> = {
   other: { name: 'other (softfail, neutral, an error)', color: 'var(--warn)' },
   none: { name: 'none', color: 'var(--muted)' },
 }
+// The checks in wider bars: 5 minutes for the hour, an hour for 24 hours.
+const checkGroup = computed(() => ({ hour: 5, day: 6 })[range.value as 'hour' | 'day'] ?? 1)
+const checkPer = computed(() => ({ hour: 'per 5 minutes', day: 'per hour' })[range.value as 'hour' | 'day'] ?? 'per day')
+const checkTimes = computed(() => times.value.filter((_, i) => i % checkGroup.value === 0))
+const checkPoints = computed(() => {
+  const k = checkGroup.value
+  if (k === 1) return points.value
+  const out: Counts[] = []
+  points.value.forEach((c, i) => {
+    if (i % k === 0) out.push({})
+    const into = out[out.length - 1]
+    for (const [name, v] of Object.entries(c)) into[name] = (into[name] ?? 0) + v
+  })
+  return out
+})
 const checks = computed(() =>
-  checkSeries(points.value).map((c) => ({
+  checkSeries(checkPoints.value).map((c) => ({
     name: c.name,
     series: CHECK_RESULTS.map((r) => ({ ...CHECK_LOOK[r], values: c.values[r] })),
   })),
 )
 const checkMax = computed(() => {
   let m = 0
-  for (const c of checks.value) for (let i = 0; i < times.value.length; i++) m = Math.max(m, c.series.reduce((a, s) => a + (s.values[i] ?? 0), 0))
+  for (const c of checks.value) for (let i = 0; i < checkTimes.value.length; i++) m = Math.max(m, c.series.reduce((a, s) => a + (s.values[i] ?? 0), 0))
   return m
 })
 
@@ -265,44 +291,97 @@ const domainNames = computed(() => domains.value.map((d) => d.domain).sort())
     </div>
 
     <Card>
-      <CardContent class="grid gap-8 lg:grid-cols-2 2xl:grid-cols-3">
-        <div v-for="c in charts" :key="c.key" class="grid min-w-0 content-start gap-4">
-          <TimeChart :label="c.label" :times="times" :series="c.series" :days="perDay" />
-          <div v-if="c.key === 'in' && (panel('Coming in').length || panel('Refused').length)" class="grid gap-4 sm:grid-cols-2">
-            <FigureList v-if="panel('Coming in').length" title="Came in" :rows="panel('Coming in')" />
-            <FigureList v-if="panel('Refused').length" title="Refused" :rows="panel('Refused')" />
-          </div>
-          <PieChart v-if="c.key === 'logins' && loginSlices.some((s) => s.value)" label="Logins" :slices="loginSlices">
-            <template v-if="connections.length">
-              <span class="col-span-4 mt-1 border-t" />
-              <template v-for="k in connections" :key="k.key">
-                <span />
-                <span :title="k.key">{{ k.name }}</span>
-                <span class="text-right font-semibold tabular-nums">{{ count(k.value) }}</span>
-                <span />
-              </template>
-            </template>
-          </PieChart>
+      <CardHeader>
+        <CardTitle>Mail coming in</CardTitle>
+        <CardDescription>
+          Messages that other servers brought on port 25. A message is taken in (into the inbox or into Junk), or refused: then the
+          sending server gets an error, and nothing is kept here.
+        </CardDescription>
+      </CardHeader>
+      <CardContent class="grid gap-8 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <TimeChart :label="`Messages ${per}`" :times="times" :series="charts[0].series" :days="perDay" />
+        <div class="grid content-start gap-6">
+          <FigureList v-if="panel('Coming in').length" title="Taken in" note="With the share of the messages under it." :rows="panel('Coming in')" />
+          <FigureList v-if="panel('Refused').length" title="Refused, and why" note="Relay: an address of a domain that is not here." :rows="panel('Refused')" />
         </div>
       </CardContent>
     </Card>
 
     <Card v-if="checks.length">
-      <CardHeader><CardTitle>Checks of incoming mail</CardTitle></CardHeader>
-      <CardContent class="grid gap-3">
+      <CardHeader>
+        <CardTitle>Checks of incoming mail</CardTitle>
+        <CardDescription>
+          What SPF, DKIM, DMARC and ARC said about the messages that came in, {{ checkPer }}. Pass: the domain of the sender vouches
+          for it. Fail: it does not. None: the domain publishes nothing to check. DMARC decides what happens with a message that fails.
+        </CardDescription>
+      </CardHeader>
+      <CardContent class="grid gap-4">
         <ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <li v-for="r in CHECK_RESULTS" :key="r" class="flex items-center gap-1.5">
             <span class="size-2.5 rounded-sm" :style="{ background: CHECK_LOOK[r].color }" />{{ CHECK_LOOK[r].name }}
           </li>
         </ul>
-        <div class="grid gap-6 md:grid-cols-2 2xl:grid-cols-4">
-          <TimeChart v-for="c in checks" :key="c.name" :label="c.name" :times="times" :series="c.series" :days="perDay" stacked :max="checkMax" :legend="false" :height="100" />
+        <div class="grid gap-8 md:grid-cols-2 2xl:grid-cols-4">
+          <TimeChart v-for="c in checks" :key="c.name" :label="c.name" :times="checkTimes" :series="c.series" :days="perDay" stacked :max="checkMax" :legend="false" :height="100" />
         </div>
       </CardContent>
     </Card>
 
-    <CounterPanels v-if="rows.length" :totals="totals" :skip="UNDER_CHARTS" />
-    <p v-else class="text-sm text-muted-foreground">Nothing was counted in this time.</p>
+    <Card>
+      <CardHeader>
+        <CardTitle>Delivery</CardTitle>
+        <CardDescription>
+          Every recipient of a message, from outside or sent by an account here: in a mailbox here, on another server, or not yet,
+          when the other server said to try again later.
+        </CardDescription>
+      </CardHeader>
+      <CardContent class="grid gap-8 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <TimeChart :label="`Recipients ${per}`" :times="times" :series="charts[1].series" :days="perDay" />
+        <FigureList v-if="panel('Delivery').length" title="In this time" note="With the share of the row above." :rows="panel('Delivery')" />
+        <p v-else class="text-sm text-muted-foreground">Nothing was delivered in this time.</p>
+      </CardContent>
+    </Card>
+
+    <Card>
+      <CardHeader>
+        <CardTitle>Logins</CardTitle>
+        <CardDescription>
+          Mail programs that logged in with the right password, logins with a wrong one (mostly bots that guess), and networks that
+          were blocked for a while because they tried too often.
+        </CardDescription>
+      </CardHeader>
+      <CardContent class="grid gap-8 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <TimeChart :label="`Logins ${per}`" :times="times" :series="charts[2].series" :days="perDay" />
+        <div v-if="loginSlices.some((s) => s.value)" class="grid content-start gap-2">
+          <h4 class="text-xs font-medium text-muted-foreground">In this time</h4>
+          <PieChart label="Logins" :slices="loginSlices">
+            <template v-for="g in [{ title: 'Right password, per way in', list: loginWays }, { title: 'Connections', list: connections }]" :key="g.title">
+              <template v-if="g.list.length">
+                <span class="col-span-4 mt-3 text-xs font-medium text-muted-foreground">{{ g.title }}</span>
+                <template v-for="k in g.list" :key="k.key">
+                  <span />
+                  <span :title="k.key">{{ k.name }}</span>
+                  <span class="text-right font-semibold tabular-nums">{{ count(k.value) }}</span>
+                  <span />
+                </template>
+              </template>
+            </template>
+          </PieChart>
+        </div>
+        <p v-else class="text-sm text-muted-foreground">Nobody logged in in this time.</p>
+      </CardContent>
+    </Card>
+
+    <Card v-if="more">
+      <CardHeader>
+        <CardTitle>More counters</CardTitle>
+        <CardDescription>Junk, mail that accounts sent, and what else the server counted in this time.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <CounterPanels :totals="totals" :skip="UNDER_CHARTS" />
+      </CardContent>
+    </Card>
+    <p v-else-if="!rows.length" class="text-sm text-muted-foreground">Nothing was counted in this time.</p>
 
     <div class="grid items-start gap-6 xl:grid-cols-2">
       <Card>

@@ -26,7 +26,7 @@ const other = computed(() =>
 <template>
   <div class="grid items-start gap-3 md:grid-cols-2 2xl:grid-cols-3">
     <template v-for="p in shown" :key="p.title">
-      <section class="rounded-lg border bg-card p-4">
+      <section class="rounded-md bg-muted p-4">
         <h3 class="mb-3 text-sm font-medium">{{ p.title }}</h3>
         <dl class="grid grid-cols-[minmax(0,1fr)_4rem_auto] items-center gap-x-3 gap-y-1.5 text-sm">
           <template v-for="(r, j) in p.rows" :key="r.key">
@@ -46,7 +46,7 @@ const other = computed(() =>
       </section>
     </template>
 
-    <section v-if="other.length" class="rounded-lg border bg-card p-4">
+    <section v-if="other.length" class="rounded-md bg-muted p-4">
       <h3 class="mb-3 text-sm font-medium">Other</h3>
       <dl class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1.5 text-sm">
         <template v-for="o in other" :key="o.name">
