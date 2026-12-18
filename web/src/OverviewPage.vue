@@ -6,13 +6,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import Segmented from './components/Segmented.vue'
 import Notice from './components/Notice.vue'
 import TimeChart, { type Series } from './TimeChart.vue'
+import CounterPanels from './CounterPanels.vue'
 import { failed, queueTotals, statDays, statDomains, statMinutes, type Counts, type StatDomains } from './api'
 import { describe, isBytes, ordered, sum } from './counters'
 import { bytes, count, day, percent } from './format'
 
-// What the server did: totals over a time, lines over that time, every
-// counter in a table, and the domains. The last hour and day come per
-// minute for all domains together; longer times per day, also per domain.
+// What the server did: totals over a time, lines over that time, the
+// counters by subject (and every one by name in a table), and the
+// domains. The last hour and day come per minute for all domains
+// together; longer times per day, also per domain.
 
 const emit = defineEmits<{ queue: [] }>()
 
@@ -219,25 +221,10 @@ const domainNames = computed(() => domains.value.map((d) => d.domain).sort())
       </CardContent>
     </Card>
 
-    <div class="grid items-start gap-6 xl:grid-cols-2">
-      <Card>
-        <CardHeader><CardTitle>Every counter</CardTitle></CardHeader>
-        <CardContent>
-          <p v-if="!rows.length" class="text-sm text-muted-foreground">Nothing was counted in this time.</p>
-          <Table v-else>
-            <TableHeader>
-              <TableRow><TableHead>What</TableHead><TableHead class="text-right">Total</TableHead></TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow v-for="r in rows" :key="r.name">
-                <TableCell class="whitespace-normal">{{ r.text }} <span class="font-mono text-xs text-muted-foreground">{{ r.name }}</span></TableCell>
-                <TableCell class="text-right tabular-nums">{{ r.value }}</TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
+    <CounterPanels v-if="rows.length" :totals="totals" />
+    <p v-else class="text-sm text-muted-foreground">Nothing was counted in this time.</p>
 
+    <div class="grid items-start gap-6 xl:grid-cols-2">
       <Card>
         <CardHeader><CardTitle>Domains</CardTitle></CardHeader>
         <CardContent>
@@ -266,6 +253,25 @@ const domainNames = computed(() => domains.value.map((d) => d.domain).sort())
             </TableBody>
           </Table>
         </CardContent>
+      </Card>
+
+      <Card v-if="rows.length">
+        <details>
+          <summary class="cursor-pointer px-6 text-sm font-medium">Every counter by name ({{ rows.length }})</summary>
+          <CardContent class="pt-4">
+            <Table>
+              <TableHeader>
+                <TableRow><TableHead>What</TableHead><TableHead class="text-right">Total</TableHead></TableRow>
+              </TableHeader>
+              <TableBody>
+                <TableRow v-for="r in rows" :key="r.name">
+                  <TableCell class="whitespace-normal">{{ r.text }} <span class="font-mono text-xs text-muted-foreground">{{ r.name }}</span></TableCell>
+                  <TableCell class="text-right tabular-nums">{{ r.value }}</TableCell>
+                </TableRow>
+              </TableBody>
+            </Table>
+          </CardContent>
+        </details>
       </Card>
     </div>
   </div>

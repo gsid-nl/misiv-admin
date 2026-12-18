@@ -70,3 +70,212 @@ export function ordered(c: Counts): string[] {
   }
   return Object.keys(c).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
 }
+
+// The counters by subject, for the panels of the overview. A row is a
+// counter (or the sum of a few); its parts are rows under it, each with
+// its share of that row: the reasons of a counter (in.refused.dmarc) come
+// as parts by themselves. A panel shows only the rows that counted
+// something, and the checks (SPF, DKIM, DMARC, ARC) come apart, as one
+// bar each of what they said.
+
+interface RowSpec {
+  label: string
+  names: string[] // added up
+  parts?: RowSpec[]
+  reasons?: string // its reasons are name.REASON
+  reasonLabels?: Record<string, string>
+}
+
+interface PanelSpec {
+  title: string
+  rows: RowSpec[]
+}
+
+export interface PanelRow {
+  key: string // the counters, for a title
+  label: string
+  value: number
+  bytes: boolean
+  share?: number // of the row above, 0..1
+  parts: PanelRow[]
+}
+
+export interface Panel {
+  title: string
+  rows: PanelRow[]
+}
+
+export interface CheckPart {
+  result: string
+  value: number
+  tone: 'ok' | 'bad' | 'warn' | 'none'
+}
+
+export interface Check {
+  name: string
+  total: number
+  parts: CheckPart[]
+}
+
+const row = (label: string, names: string | string[], more: Partial<RowSpec> = {}): RowSpec => ({
+  label,
+  names: Array.isArray(names) ? names : [names],
+  ...more,
+})
+
+const PANELS: PanelSpec[] = [
+  {
+    title: 'Coming in',
+    rows: [
+      row('Messages', 'in.messages', {
+        parts: [row('Not to Junk', 'in.ham'), row('To Junk for everybody', 'in.spam'), row('Over TLS', 'in.encrypted')],
+      }),
+      row('Recipients', 'in.recipients'),
+      row('Size', 'in.bytes'),
+      row('Copies sent on to another server', 'in.forwarded'),
+      row('Connections on port 25', 'in.connections', { parts: [row('Broke off before the end', 'in.broke_off')] }),
+      row('Could not be taken in', 'queue.failed'),
+    ],
+  },
+  {
+    title: 'Refused',
+    rows: [
+      row('Messages', 'in.refused', { reasons: 'in.refused' }),
+      row('Recipients', 'in.recipient_refused', {
+        reasons: 'in.recipient_refused',
+        reasonLabels: { relay: 'relay: not a domain here', unknown: 'unknown address' },
+      }),
+      row('To try again later', 'in.deferred', { reasons: 'in.deferred' }),
+    ],
+  },
+  {
+    title: 'Junk',
+    rows: [
+      row('To Junk for everybody', 'in.spam', { reasons: 'in.spam' }),
+      row('To Junk by their own filter', 'in.own_spam'),
+      row('Looked at by the other spam filter', 'in.scanned'),
+      row('Came in without it: no answer', 'in.filter_failed'),
+      row('Put in Junk by people', 'learned.spam'),
+      row('Taken out of Junk by people', 'learned.ham'),
+    ],
+  },
+  {
+    title: 'Sent by accounts',
+    rows: [
+      row('Messages', 'out.messages', { parts: [row('Answers for somebody who is away', 'out.vacation')] }),
+      row('Recipients', 'out.recipients'),
+      row('Size', 'out.bytes'),
+      row('Not taken on port 465 or 587', 'out.refused', { reasons: 'out.refused', reasonLabels: { too_many: 'too many' } }),
+    ],
+  },
+  {
+    title: 'Delivery',
+    rows: [
+      row('Recipients that got it', ['delivery.local', 'delivery.remote', 'delivery.forwarded'], {
+        parts: [
+          row('In a mailbox here', 'delivery.local'),
+          row('On another server', 'delivery.remote'),
+          row('Through an address that forwards', 'delivery.forwarded'),
+        ],
+      }),
+      row('To another server', ['delivery.encrypted', 'delivery.plain'], {
+        parts: [row('Over TLS', 'delivery.encrypted'), row('Without TLS', 'delivery.plain')],
+      }),
+      row('Attempts to do again', 'delivery.deferred'),
+      row('Recipients who will not get it', 'delivery.bounced', { parts: [row('Given up after five days', 'delivery.expired')] }),
+      row('Reports to the sender', 'delivery.reports'),
+    ],
+  },
+  {
+    title: 'Logins and connections',
+    rows: [
+      row('Logins', ['logins.imap', 'logins.submission', 'logins.jmap'], {
+        parts: [row('IMAP', 'logins.imap'), row('To send (465, 587)', 'logins.submission'), row('JMAP', 'logins.jmap')],
+      }),
+      row('Wrong password', 'logins.failed'),
+      row('Blocked: tried too often', 'logins.blocked'),
+      row('IMAP connections', 'imap.connections'),
+      row('Connections to change Sieve filters', 'managesieve.connections'),
+    ],
+  },
+]
+
+const CHECKS = [
+  ['SPF', 'in.spf'],
+  ['DKIM', 'in.dkim'],
+  ['DMARC', 'in.dmarc'],
+  ['ARC', 'in.arc'],
+] as const
+
+// What a check said, in this order; the rest after it.
+const RESULTS = ['pass', 'fail', 'softfail', 'neutral', 'policy', 'temperror', 'permerror', 'none']
+
+function tone(result: string): CheckPart['tone'] {
+  if (result === 'pass') return 'ok'
+  if (result === 'fail') return 'bad'
+  if (result === 'none') return 'none'
+  return 'warn'
+}
+
+// The reasons of a counter: the names one level under it.
+function reasonsOf(c: Counts, name: string): string[] {
+  return Object.keys(c).filter((n) => n.startsWith(name + '.') && !n.slice(name.length + 1).includes('.'))
+}
+
+// panels gives the panels and checks for the totals, and the counters
+// that no panel shows, so that nothing is lost.
+export function panels(c: Counts): { panels: Panel[]; checks: Check[]; other: string[] } {
+  const shown = new Set<string>()
+  const build = (spec: RowSpec, of?: number): PanelRow | null => {
+    const value = sum(c, ...spec.names)
+    if (!value) return null
+    spec.names.forEach((n) => shown.add(n))
+    const parts: PanelRow[] = []
+    for (const p of spec.parts ?? []) {
+      const r = build(p, value)
+      if (r) parts.push(r)
+    }
+    if (spec.reasons) {
+      for (const n of reasonsOf(c, spec.reasons).sort((a, b) => c[b] - c[a] || a.localeCompare(b))) {
+        shown.add(n)
+        if (!c[n]) continue
+        const reason = n.slice(spec.reasons.length + 1)
+        parts.push({
+          key: n,
+          label: spec.reasonLabels?.[reason] ?? reason.replaceAll('_', ' '),
+          value: c[n],
+          bytes: false,
+          share: c[n] / value,
+          parts: [],
+        })
+      }
+    }
+    return {
+      key: spec.names.join(' + '),
+      label: spec.label,
+      value,
+      bytes: spec.names.every(isBytes),
+      share: of ? value / of : undefined,
+      parts,
+    }
+  }
+  const out: Panel[] = []
+  for (const p of PANELS) {
+    const rows = p.rows.map((r) => build(r)).filter((r): r is PanelRow => r !== null)
+    if (rows.length) out.push({ title: p.title, rows })
+  }
+  const checks: Check[] = []
+  for (const [name, prefix] of CHECKS) {
+    const names = reasonsOf(c, prefix)
+    names.forEach((n) => shown.add(n))
+    const rank = (r: string) => (RESULTS.includes(r) ? RESULTS.indexOf(r) : RESULTS.length)
+    const parts = names
+      .map((n) => ({ result: n.slice(prefix.length + 1), value: c[n] }))
+      .filter((p) => p.value > 0)
+      .sort((a, b) => rank(a.result) - rank(b.result) || a.result.localeCompare(b.result))
+      .map((p) => ({ ...p, tone: tone(p.result) }))
+    const total = parts.reduce((a, p) => a + p.value, 0)
+    if (total) checks.push({ name, total, parts })
+  }
+  return { panels: out, checks, other: ordered(c).filter((n) => !shown.has(n) && c[n]) }
+}
