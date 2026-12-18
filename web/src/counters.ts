@@ -75,8 +75,7 @@ export function ordered(c: Counts): string[] {
 // counter (or the sum of a few); its parts are rows under it, each with
 // its share of that row: the reasons of a counter (in.refused.dmarc) come
 // as parts by themselves. A panel shows only the rows that counted
-// something, and the checks (SPF, DKIM, DMARC, ARC) come apart, as one
-// bar each of what they said.
+// something. The checks (SPF, DKIM, DMARC, ARC) come apart, over time.
 
 interface RowSpec {
   label: string
@@ -103,18 +102,6 @@ export interface PanelRow {
 export interface Panel {
   title: string
   rows: PanelRow[]
-}
-
-export interface CheckPart {
-  result: string
-  value: number
-  tone: 'ok' | 'bad' | 'warn' | 'none'
-}
-
-export interface Check {
-  name: string
-  total: number
-  parts: CheckPart[]
 }
 
 const row = (label: string, names: string | string[], more: Partial<RowSpec> = {}): RowSpec => ({
@@ -207,14 +194,37 @@ const CHECKS = [
   ['ARC', 'in.arc'],
 ] as const
 
-// What a check said, in this order; the rest after it.
-const RESULTS = ['pass', 'fail', 'softfail', 'neutral', 'policy', 'temperror', 'permerror', 'none']
+// What a check said: pass, fail and none, and the rest (softfail,
+// neutral, temperror, ...) together.
+export const CHECK_RESULTS = ['pass', 'fail', 'other', 'none'] as const
+export type CheckResult = (typeof CHECK_RESULTS)[number]
 
-function tone(result: string): CheckPart['tone'] {
-  if (result === 'pass') return 'ok'
-  if (result === 'fail') return 'bad'
-  if (result === 'none') return 'none'
-  return 'warn'
+export interface CheckSeries {
+  name: string
+  total: number
+  values: Record<CheckResult, number[]>
+}
+
+// checkSeries gives what each check said at each point in time, for the
+// checks that said anything.
+export function checkSeries(points: Counts[]): CheckSeries[] {
+  const out: CheckSeries[] = []
+  for (const [name, prefix] of CHECKS) {
+    const values: Record<CheckResult, number[]> = { pass: [], fail: [], other: [], none: [] }
+    let total = 0
+    for (const c of points) {
+      const at: Record<CheckResult, number> = { pass: 0, fail: 0, other: 0, none: 0 }
+      for (const [k, n] of Object.entries(c)) {
+        if (!k.startsWith(prefix + '.') || k.slice(prefix.length + 1).includes('.')) continue
+        const r = k.slice(prefix.length + 1)
+        at[r === 'pass' || r === 'fail' || r === 'none' ? r : 'other'] += n
+        total += n
+      }
+      for (const r of CHECK_RESULTS) values[r].push(at[r])
+    }
+    if (total) out.push({ name, total, values })
+  }
+  return out
 }
 
 // The reasons of a counter: the names one level under it.
@@ -222,9 +232,9 @@ function reasonsOf(c: Counts, name: string): string[] {
   return Object.keys(c).filter((n) => n.startsWith(name + '.') && !n.slice(name.length + 1).includes('.'))
 }
 
-// panels gives the panels and checks for the totals, and the counters
-// that no panel shows, so that nothing is lost.
-export function panels(c: Counts): { panels: Panel[]; checks: Check[]; other: string[] } {
+// panels gives the panels for the totals, and the counters that no panel
+// and no chart of the checks shows, so that nothing is lost.
+export function panels(c: Counts): { panels: Panel[]; other: string[] } {
   const shown = new Set<string>()
   const build = (spec: RowSpec, of?: number): PanelRow | null => {
     const value = sum(c, ...spec.names)
@@ -264,18 +274,6 @@ export function panels(c: Counts): { panels: Panel[]; checks: Check[]; other: st
     const rows = p.rows.map((r) => build(r)).filter((r): r is PanelRow => r !== null)
     if (rows.length) out.push({ title: p.title, rows })
   }
-  const checks: Check[] = []
-  for (const [name, prefix] of CHECKS) {
-    const names = reasonsOf(c, prefix)
-    names.forEach((n) => shown.add(n))
-    const rank = (r: string) => (RESULTS.includes(r) ? RESULTS.indexOf(r) : RESULTS.length)
-    const parts = names
-      .map((n) => ({ result: n.slice(prefix.length + 1), value: c[n] }))
-      .filter((p) => p.value > 0)
-      .sort((a, b) => rank(a.result) - rank(b.result) || a.result.localeCompare(b.result))
-      .map((p) => ({ ...p, tone: tone(p.result) }))
-    const total = parts.reduce((a, p) => a + p.value, 0)
-    if (total) checks.push({ name, total, parts })
-  }
-  return { panels: out, checks, other: ordered(c).filter((n) => !shown.has(n) && c[n]) }
+  for (const [, prefix] of CHECKS) reasonsOf(c, prefix).forEach((n) => shown.add(n))
+  return { panels: out, other: ordered(c).filter((n) => !shown.has(n) && c[n]) }
 }

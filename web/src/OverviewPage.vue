@@ -7,8 +7,10 @@ import Segmented from './components/Segmented.vue'
 import Notice from './components/Notice.vue'
 import TimeChart, { type Series } from './TimeChart.vue'
 import CounterPanels from './CounterPanels.vue'
+import FigureList from './FigureList.vue'
+import PieChart, { type Slice } from './PieChart.vue'
 import { failed, queueTotals, statDays, statDomains, statMinutes, type Counts, type StatDomains } from './api'
-import { describe, isBytes, ordered, sum } from './counters'
+import { CHECK_RESULTS, checkSeries, describe, isBytes, ordered, panels, sum, type CheckResult } from './counters'
 import { bytes, count, day, percent } from './format'
 
 // What the server did: totals over a time, lines over that time, the
@@ -138,10 +140,12 @@ const line = (name: string, color: string, ...counters: string[]): Series => ({ 
 
 const charts = computed(() => [
   {
+    key: 'in',
     label: 'Mail coming in',
     series: [line('Came in', 'var(--series-1)', 'in.messages'), line('To Junk', 'var(--series-2)', 'in.spam'), line('Refused', 'var(--series-3)', 'in.refused')],
   },
   {
+    key: 'delivery',
     label: 'Recipients that got mail',
     series: [
       line('In a mailbox here', 'var(--series-1)', 'delivery.local'),
@@ -150,6 +154,7 @@ const charts = computed(() => [
     ],
   },
   {
+    key: 'logins',
     label: 'Logins',
     series: [
       line('Right password', 'var(--series-1)', 'logins.imap', 'logins.submission', 'logins.jmap'),
@@ -158,6 +163,50 @@ const charts = computed(() => [
     ],
   },
 ])
+
+// The figures under the charts, from the panels of the counters; the
+// panels shown there do not come again further down.
+const view = computed(() => panels(totals.value))
+const panel = (title: string) => view.value.panels.find((p) => p.title === title)?.rows ?? []
+const UNDER_CHARTS = ['Coming in', 'Refused', 'Logins and connections']
+
+const loginSlices = computed<Slice[]>(() => {
+  const c = totals.value
+  return [
+    { name: 'IMAP', value: sum(c, 'logins.imap'), color: 'var(--series-1)', key: 'logins.imap' },
+    { name: 'To send (465, 587)', value: sum(c, 'logins.submission'), color: 'var(--series-2)', key: 'logins.submission' },
+    { name: 'JMAP', value: sum(c, 'logins.jmap'), color: 'var(--series-3)', key: 'logins.jmap' },
+    { name: 'Wrong password', value: sum(c, 'logins.failed'), color: 'var(--bad)', key: 'logins.failed' },
+    { name: 'Blocked: tried too often', value: sum(c, 'logins.blocked'), color: 'var(--warn)', key: 'logins.blocked' },
+  ]
+})
+const connections = computed(() =>
+  [
+    { name: 'IMAP connections', key: 'imap.connections' },
+    { name: 'Connections to change Sieve filters', key: 'managesieve.connections' },
+  ]
+    .map((c) => ({ ...c, value: sum(totals.value, c.key) }))
+    .filter((c) => c.value),
+)
+
+// What SPF, DKIM, DMARC and ARC said, in stacked bars on one scale.
+const CHECK_LOOK: Record<CheckResult, { name: string; color: string }> = {
+  pass: { name: 'pass', color: 'var(--ok)' },
+  fail: { name: 'fail', color: 'var(--bad)' },
+  other: { name: 'other (softfail, neutral, an error)', color: 'var(--warn)' },
+  none: { name: 'none', color: 'var(--muted)' },
+}
+const checks = computed(() =>
+  checkSeries(points.value).map((c) => ({
+    name: c.name,
+    series: CHECK_RESULTS.map((r) => ({ ...CHECK_LOOK[r], values: c.values[r] })),
+  })),
+)
+const checkMax = computed(() => {
+  let m = 0
+  for (const c of checks.value) for (let i = 0; i < times.value.length; i++) m = Math.max(m, c.series.reduce((a, s) => a + (s.values[i] ?? 0), 0))
+  return m
+})
 
 const tiles = computed(() => {
   const c = totals.value
@@ -217,11 +266,42 @@ const domainNames = computed(() => domains.value.map((d) => d.domain).sort())
 
     <Card>
       <CardContent class="grid gap-8 lg:grid-cols-2 2xl:grid-cols-3">
-        <TimeChart v-for="c in charts" :key="c.label" :label="c.label" :times="times" :series="c.series" :days="perDay" />
+        <div v-for="c in charts" :key="c.key" class="grid min-w-0 content-start gap-4">
+          <TimeChart :label="c.label" :times="times" :series="c.series" :days="perDay" />
+          <div v-if="c.key === 'in' && (panel('Coming in').length || panel('Refused').length)" class="grid gap-4 sm:grid-cols-2">
+            <FigureList v-if="panel('Coming in').length" title="Came in" :rows="panel('Coming in')" />
+            <FigureList v-if="panel('Refused').length" title="Refused" :rows="panel('Refused')" />
+          </div>
+          <PieChart v-if="c.key === 'logins' && loginSlices.some((s) => s.value)" label="Logins" :slices="loginSlices">
+            <template v-if="connections.length">
+              <span class="col-span-4 mt-1 border-t" />
+              <template v-for="k in connections" :key="k.key">
+                <span />
+                <span :title="k.key">{{ k.name }}</span>
+                <span class="text-right font-semibold tabular-nums">{{ count(k.value) }}</span>
+                <span />
+              </template>
+            </template>
+          </PieChart>
+        </div>
       </CardContent>
     </Card>
 
-    <CounterPanels v-if="rows.length" :totals="totals" />
+    <Card v-if="checks.length">
+      <CardHeader><CardTitle>Checks of incoming mail</CardTitle></CardHeader>
+      <CardContent class="grid gap-3">
+        <ul class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <li v-for="r in CHECK_RESULTS" :key="r" class="flex items-center gap-1.5">
+            <span class="size-2.5 rounded-sm" :style="{ background: CHECK_LOOK[r].color }" />{{ CHECK_LOOK[r].name }}
+          </li>
+        </ul>
+        <div class="grid gap-6 md:grid-cols-2 2xl:grid-cols-4">
+          <TimeChart v-for="c in checks" :key="c.name" :label="c.name" :times="times" :series="c.series" :days="perDay" stacked :max="checkMax" :legend="false" :height="100" />
+        </div>
+      </CardContent>
+    </Card>
+
+    <CounterPanels v-if="rows.length" :totals="totals" :skip="UNDER_CHARTS" />
     <p v-else class="text-sm text-muted-foreground">Nothing was counted in this time.</p>
 
     <div class="grid items-start gap-6 xl:grid-cols-2">
