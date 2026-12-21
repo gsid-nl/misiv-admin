@@ -42,9 +42,17 @@ fi
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload
 	if [ -z "$2" ]; then
-		echo "Add who may log in with: sudo misiv-admin user:add NAME"
-		echo "Then start it with: systemctl enable --now misiv-admin"
+		echo "Set MISIV_ADMIN_APP_URL in /etc/misiv-admin/misiv-admin.conf when the page is behind a web server."
+		echo "Start it with: systemctl enable --now misiv-admin"
+		echo "Add who may log in with: sudo misiv-admin user:add NAME (that gives a link to make a passkey)"
 	elif ! systemctl try-restart misiv-admin.service; then
 		echo "The new version of Misiv admin does not start: see journalctl -u misiv-admin" >&2
 	fi
+fi
+
+# Logins are with passkeys now: who has none gets a link with user:passkey.
+if [ "$1" = configure ] && [ -n "$2" ] && misiv-admin user:list 2>/dev/null | grep -q "no passkey yet"; then
+	echo "Misiv admin logs in with passkeys, not passwords. Who has none yet (misiv-admin user:list)"
+	echo "gets a link with: sudo misiv-admin user:passkey NAME. Set MISIV_ADMIN_APP_URL first when the"
+	echo "page is behind a web server."
 fi

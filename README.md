@@ -19,9 +19,12 @@ On the machine of the server, from the .deb (make deb):
 
 ```sh
 apt install ./misiv-admin_VERSION_amd64.deb
-sudo misiv-admin user:add guido
 systemctl enable --now misiv-admin
+sudo misiv-admin user:add guido
 ```
+
+`user:add` gives a link: open it on the device that is to keep the passkey, and the page makes
+one, which logs you in. There are no passwords.
 
 The package makes the key for the API itself when misiv-server is on the machine. Otherwise make
 one where the server is and put it in `/var/lib/misiv-admin/api-key`:
@@ -44,8 +47,11 @@ The page is on `127.0.0.1:8094`, without TLS. From your own computer, through SS
 ssh -L 8094:127.0.0.1:8094 mail.example.com
 ```
 
-and then open http://localhost:8094. A web server with TLS in front of it works too, also in a
-folder. It has to send `X-Real-IP`, which Misiv admin uses to slow down wrong passwords. With nginx:
+and then open http://localhost:8094 (not 127.0.0.1: a passkey is for a name). A web server with TLS
+in front of it works too, also in a folder: set `MISIV_ADMIN_APP_URL` to where the page is then,
+such as `https://mail.example.com/misiv-admin/`, as the passkeys are for that name and the links
+point there. A passkey made through the tunnel does not work there, nor the other way round. The
+web server has to send `X-Real-IP`, which Misiv admin uses to slow down wrong logins. With nginx:
 
 ```nginx
 location = /misiv-admin {
@@ -64,6 +70,7 @@ In `/etc/misiv-admin/misiv-admin.conf`, or in the environment:
 | Setting | Default | |
 |---|---|---|
 | `MISIV_ADMIN_APP_LISTEN` | `127.0.0.1:8094` | where the page is |
+| `MISIV_ADMIN_APP_URL` | `http://localhost:PORT/` | where people open it: https, or http on localhost; the passkeys are for its name |
 | `MISIV_ADMIN_APP_API` | `http://127.0.0.1:8091` | the administration API of Misiv server |
 | `MISIV_ADMIN_APP_KEY_FILE` | `DATA_DIR/api-key` | the file with the key for that API |
 | `MISIV_ADMIN_APP_DATA_DIR` | `/var/lib/misiv-admin` | where the people who may log in are kept |
@@ -73,16 +80,21 @@ In `/etc/misiv-admin/misiv-admin.conf`, or in the environment:
 ## Who may log in
 
 ```sh
-misiv-admin user:add NAME         add somebody; the password is asked, or made when you give none
-misiv-admin user:password NAME    give somebody another password
+misiv-admin user:add NAME         add somebody: gives a link to make a passkey
+misiv-admin user:passkey NAME     a new link, for another passkey: another device, or a lost one
+misiv-admin user:reset NAME       take all passkeys of somebody away, which logs them out; a new link
 misiv-admin user:remove NAME      remove somebody
-misiv-admin user:list             who may log in
+misiv-admin user:list             who may log in, with how many passkeys
 ```
 
-A change counts at once, also in the running program: who gets another password or is removed is
-logged out. Passwords are kept as argon2id hashes. After 10 wrong passwords in a quarter of an hour
-from one address, that address has to wait. A session ends after 2 hours without use, and after 24
-hours in any case.
+A link works once, for 24 hours; a new one takes the place of the one before. The file only has a
+hash of it. A passkey is one the device finds itself, with a fingerprint, the face or a PIN, so a
+login asks for no name. A change counts at once, also in the running program. After 10 wrong
+logins or links in a quarter of an hour from one address, that address has to wait. A session
+ends after 2 hours without use, and after 24 hours in any case.
+
+Somebody of a version with passwords stays in the list, without a passkey: `user:passkey NAME`
+gives the link.
 
 ## Development
 

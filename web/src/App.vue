@@ -14,13 +14,22 @@ import { logout, me, server, session, type Server } from './api'
 // that shows is in the address (#queue), so a reload keeps it.
 
 type Page = 'overview' | 'queue' | 'lessormq'
+// A link to make a passkey: #passkey=TOKEN, from misiv-admin user:add.
+const link = ref(location.hash.startsWith('#passkey=') ? location.hash.slice('#passkey='.length) : '')
+function linkUsed() {
+  link.value = ''
+  history.replaceState(null, '', location.pathname)
+}
 const fromHash = (): Page => {
   const h = location.hash.slice(1)
   return h === 'queue' || h === 'lessormq' ? h : 'overview'
 }
 const page = ref<Page>(fromHash())
 watch(page, (p) => history.replaceState(null, '', p === 'overview' ? location.pathname : `#${p}`))
-window.addEventListener('hashchange', () => (page.value = fromHash()))
+window.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#passkey=')) link.value = location.hash.slice('#passkey='.length)
+  page.value = fromHash()
+})
 
 const checked = ref(false)
 const info = ref<Server | null>(null)
@@ -54,7 +63,7 @@ async function out() {
 
 <template>
   <template v-if="checked">
-    <LoginForm v-if="!session" />
+    <LoginForm v-if="!session || link" :link="link" @done="linkUsed" />
     <div v-else class="min-h-dvh">
       <header class="border-b bg-card">
         <div class="flex w-full flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6">

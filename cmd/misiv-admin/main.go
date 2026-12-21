@@ -9,7 +9,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,8 +24,6 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/gsid-nl/misiv-admin/internal/config"
 	"github.com/gsid-nl/misiv-admin/internal/files"
 	"github.com/gsid-nl/misiv-admin/internal/users"
@@ -40,9 +37,9 @@ var version = "dev"
 const usage = `misiv-admin [--config FILE] COMMAND
 
   serve             serve the page (what it does without a command)
-  user:add NAME     let somebody log in; asks for the password, or makes one
-  user:password NAME
-                    give somebody another password
+  user:add NAME     let somebody log in: gives a link to make a passkey with
+  user:passkey NAME a new link, for another passkey (another device, or a lost one)
+  user:reset NAME   take the passkeys of somebody away and log them out; gives a new link
   user:remove NAME  take somebody away
   user:list         who may log in
   lessormq:key URL  make a key for the LessorMQ at URL, with a key of its tenant that has
@@ -68,7 +65,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	if len(rest) > 0 {
 		command, rest = rest[0], rest[1:]
 	}
-	wants := map[string]int{"serve": 0, "user:add": 1, "user:password": 1, "user:remove": 1, "user:list": 0, "lessormq:key": 1, "version": 0}
+	wants := map[string]int{"serve": 0, "user:add": 1, "user:passkey": 1, "user:reset": 1, "user:remove": 1, "user:list": 0, "lessormq:key": 1, "version": 0}
 	n, known := wants[command]
 	if !known || len(rest) != n {
 		return fmt.Errorf("%q is not a command\n\n%s", strings.Join(flags.Args(), " "), usage)
@@ -86,25 +83,29 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 		return err
 	}
 	switch command {
-	case "user:add", "user:password":
-		pw, made, err := newPassword(stdin)
+	case "user:add", "user:passkey", "user:reset":
+		link := map[string]func(string) (string, error){"user:add": people.Add, "user:passkey": people.NewLink, "user:reset": people.Reset}[command]
+		token, err := link(rest[0])
 		if err != nil {
 			return err
 		}
-		if command == "user:add" {
-			err = people.Add(rest[0], pw)
-		} else {
-			err = people.SetPassword(rest[0], pw)
-		}
-		if err == nil && made {
-			fmt.Fprintln(stdout, "The password is:", pw)
-		}
-		return err
+		showLink(stdout, c, token)
+		return nil
 	case "user:remove":
 		return people.Remove(rest[0])
 	case "user:list":
-		for _, name := range people.Names() {
-			fmt.Fprintln(stdout, name)
+		for _, one := range people.List() {
+			passkeys := fmt.Sprintf("%d passkeys", one.Passkeys)
+			switch one.Passkeys {
+			case 0:
+				passkeys = "no passkey yet"
+			case 1:
+				passkeys = "1 passkey"
+			}
+			if !one.LinkUntil.IsZero() {
+				passkeys += ", a link until " + one.LinkUntil.Local().Format("2006-01-02 15:04")
+			}
+			fmt.Fprintf(stdout, "%s\t%s\n", one.Name, passkeys)
 		}
 		return nil
 	case "lessormq:key":
@@ -113,39 +114,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) 
 	return serve(ctx, c, people)
 }
 
-// newPassword reads a password twice on a terminal, or once from a pipe. An empty one makes a
-// new one.
-func newPassword(stdin io.Reader) (pw string, made bool, err error) {
-	if f, ok := stdin.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
-		fmt.Fprint(os.Stderr, "Password (empty makes one): ")
-		first, err := term.ReadPassword(int(f.Fd()))
-		fmt.Fprintln(os.Stderr)
-		if err != nil {
-			return "", false, err
-		}
-		if len(first) > 0 {
-			fmt.Fprint(os.Stderr, "Again: ")
-			second, err := term.ReadPassword(int(f.Fd()))
-			fmt.Fprintln(os.Stderr)
-			if err != nil {
-				return "", false, err
-			}
-			if string(first) != string(second) {
-				return "", false, errors.New("the two passwords are not the same")
-			}
-		}
-		pw = string(first)
-	} else {
-		line, err := bufio.NewReader(stdin).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", false, err
-		}
-		pw = strings.TrimRight(line, "\r\n")
+// showLink says where to make the passkey.
+func showLink(stdout io.Writer, c config.Config, token string) {
+	fmt.Fprintf(stdout, "Open this link within %d hours, on the device that is to keep the passkey (it works once):\n\n  %s#passkey=%s\n\n",
+		int(users.LinkLife.Hours()), c.URL, token)
+	if c.URL.Hostname() == "localhost" {
+		fmt.Fprintf(stdout, "That is through an SSH tunnel: ssh -L %s:%s SERVER. Or set MISIV_ADMIN_APP_URL to where the page is.\n",
+			c.URL.Port(), c.Listen)
 	}
-	if pw == "" {
-		return rand.Text()[:20], true, nil
-	}
-	return pw, false, nil
 }
 
 // lessorMQKey makes a key of its own for misiv-admin in the tenant of Misiv server, with the
@@ -196,10 +172,14 @@ func serve(ctx context.Context, c config.Config, people *users.Store) error {
 	if err != nil {
 		return fmt.Errorf("the key for the administration API: %w\n\nMake one with: misiv-server key:add misiv-admin > %s", err, c.KeyFile)
 	}
-	if len(people.Names()) == 0 {
-		log.Warn("nobody can log in yet: add somebody with misiv-admin user:add NAME")
+	can := 0
+	for _, one := range people.List() {
+		can += one.Passkeys
 	}
-	o := webserver.Options{Users: people, API: c.API, Key: strings.TrimSpace(string(key)), Page: web.Page(), Version: version, Log: log}
+	if can == 0 {
+		log.Warn("nobody can log in yet: add somebody with misiv-admin user:add NAME, and make a passkey with the link")
+	}
+	o := webserver.Options{Users: people, URL: c.URL, API: c.API, Key: strings.TrimSpace(string(key)), Page: web.Page(), Version: version, Log: log}
 	if c.LessorMQ != nil {
 		key, err := os.ReadFile(c.LessorMQKeyFile)
 		if err != nil {
@@ -208,7 +188,10 @@ func serve(ctx context.Context, c config.Config, people *users.Store) error {
 			o.LessorMQ, o.LessorMQKey = c.LessorMQ, strings.TrimSpace(string(key))
 		}
 	}
-	handler := webserver.New(o)
+	handler, err := webserver.New(o)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", c.Listen)
 	if err != nil {
 		return err
@@ -226,7 +209,7 @@ func serve(ctx context.Context, c config.Config, people *users.Store) error {
 	if o.LessorMQ != nil {
 		lessorMQ = o.LessorMQ.String()
 	}
-	log.Info("started", "version", version, "listen", listener.Addr().String(), "api", c.API.String(), "lessormq", lessorMQ)
+	log.Info("started", "version", version, "listen", listener.Addr().String(), "url", c.URL.String(), "api", c.API.String(), "lessormq", lessorMQ)
 	if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

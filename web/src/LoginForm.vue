@@ -1,33 +1,60 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
+import { KeyRound } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
-import FormField from './components/FormField.vue'
 import Notice from './components/Notice.vue'
 import ThemeSwitch from './ThemeSwitch.vue'
-import { login, session } from './api'
+import { login, makePasskey, passkeyFor, session, type PasskeyFor } from './api'
 
-// Log in with a user of misiv-admin (misiv-admin user:add NAME).
+// Log in with a passkey. With a link of misiv-admin user:add (or user:passkey) in the address
+// (#passkey=...), this device makes one first, which logs in too.
 
-const name = ref('')
-const password = ref('')
+const props = defineProps<{ link: string }>()
+const emit = defineEmits<{ done: [] }>()
+
 const error = ref('')
 const busy = ref(false)
+// For whom the link is, and the ceremony the server began for it: it waits five minutes.
+const invite = ref<PasskeyFor | null>(null)
+let begunAt = 0
 
-async function submit() {
+async function begin() {
+  invite.value = await passkeyFor(props.link)
+  begunAt = Date.now()
+}
+
+onMounted(async () => {
+  if (!props.link) return
+  try {
+    await begin()
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+})
+
+async function run(what: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
-    session.value = await login(name.value.trim(), password.value)
+    await what()
   } catch (e) {
     error.value = (e as Error).message
   } finally {
-    password.value = ''
     busy.value = false
   }
 }
+
+const logIn = () => run(async () => {
+  session.value = await login()
+})
+
+const make = () => run(async () => {
+  if (!invite.value || Date.now() - begunAt > 4 * 60 * 1000) await begin()
+  session.value = await makePasskey(invite.value!)
+  emit('done')
+})
 </script>
 
 <template>
@@ -36,17 +63,19 @@ async function submit() {
     <div class="grid w-full max-w-sm gap-7">
       <h1 class="text-center text-2xl font-semibold">Misiv <span class="text-primary">admin</span></h1>
       <Card>
-        <CardContent>
-          <form class="grid gap-4" @submit.prevent="submit">
-            <FormField label="User name">
-              <Input v-model="name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus />
-            </FormField>
-            <FormField label="Password">
-              <Input v-model="password" name="password" type="password" autocomplete="current-password" required />
-            </FormField>
-            <Button type="submit" class="w-full" :disabled="busy">{{ busy ? 'Checking…' : 'Log in' }}</Button>
-            <Notice v-if="error" kind="bad">{{ error }}</Notice>
-          </form>
+        <CardContent class="grid gap-4">
+          <template v-if="link">
+            <p class="text-sm">
+              <template v-if="invite">Make a passkey for <strong>{{ invite.name }}</strong> on this device. It logs you in from now on; the link works once.</template>
+              <template v-else-if="!error">Checking the link…</template>
+            </p>
+            <Button class="w-full" :disabled="busy || !invite" @click="make"><KeyRound /> {{ busy ? 'Waiting for the passkey…' : 'Make a passkey' }}</Button>
+          </template>
+          <template v-else>
+            <Button class="w-full" :disabled="busy" autofocus @click="logIn"><KeyRound /> {{ busy ? 'Waiting for the passkey…' : 'Log in with a passkey' }}</Button>
+            <p class="text-center text-xs text-muted-foreground">No passkey yet? On the server: <code>misiv-admin user:passkey NAME</code> gives a link to make one.</p>
+          </template>
+          <Notice v-if="error" kind="bad">{{ error }}</Notice>
         </CardContent>
       </Card>
     </div>

@@ -41,7 +41,12 @@ install -m 0644 README.md "$doc/"
   GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/misiv-admin | sort -u |
     while read -r module version dir; do
       printf '\n%s\n\nThis program contains %s %s, https://%s, with this license:\n\n' "$(printf '=%.0s' {1..78})" "$module" "$version" "$module"
-      cat "$dir/LICENSE"
+      # LICENSE, or LICENSE.md and the like (github.com/philhofer/fwd); none stops the build.
+      license=
+      for file in "$dir"/LICENSE "$dir"/LICENSE.* "$dir"/COPYING "$dir"/COPYING.*; do
+        [ -f "$file" ] && license=$file && break
+      done
+      cat "${license:?$module has no license file}"
     done
   echo
   echo "The standard library of Go has the same license as golang.org/x/crypto."

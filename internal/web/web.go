@@ -1,9 +1,9 @@
 // Copyright 2026 GSID
 // SPDX-License-Identifier: AGPL-3.0-only
 
-// Package web serves the page of Misiv admin, logs people in, and passes what the page asks
-// to the administration API of Misiv server and to LessorMQ, with keys that only this program
-// knows.
+// Package web serves the page of Misiv admin, logs people in with a passkey, and passes what
+// the page asks to the administration API of Misiv server and to LessorMQ, with keys that only
+// this program knows.
 package web
 
 import (
@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -23,12 +24,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+
 	"github.com/gsid-nl/misiv-admin/internal/users"
 )
 
 // Options are what the page needs.
 type Options struct {
 	Users *users.Store
+	// URL is where people open the page: the passkeys are for its host.
+	URL *url.URL
 	// API is where the administration API is, and Key the key for it.
 	API *url.URL
 	Key string
@@ -49,9 +55,13 @@ const (
 	// idle is how long a session lasts without a request, and longest how long it lasts at all.
 	idle    = 2 * time.Hour
 	longest = 24 * time.Hour
-	// tries is how many wrong logins one address may do in a quarter of an hour.
+	// tries is how many wrong logins and links one address may do in a quarter of an hour.
 	tries       = 10
 	triesPeriod = 15 * time.Minute
+	// ceremonyLife is how long the browser has to answer with a passkey, and ceremonies how
+	// many may wait at the same time.
+	ceremonyLife = 5 * time.Minute
+	ceremonies   = 1000
 	// requestedBy is the header the page sends with what it changes: another site cannot.
 	requestedBy = "X-Misiv-Admin"
 )
@@ -59,28 +69,59 @@ const (
 type session struct {
 	name          string
 	started, last time.Time
-	// stamp is the stamp of the user at the login; another password or a removal ends the session.
+	// stamp is the stamp of the user at the login; a reset or a removal ends the session.
 	stamp string
+}
+
+// ceremony is a login or a new passkey that waits for the answer of the browser.
+type ceremony struct {
+	data  webauthn.SessionData
+	until time.Time
+	// link is the token of the link with which a passkey is made, or "" for a login.
+	link string
 }
 
 type server struct {
 	Options
 	proxy, lessorMQ *httputil.ReverseProxy
+	wa              *webauthn.WebAuthn
 
-	mu       sync.Mutex
-	sessions map[[32]byte]*session
-	failures map[string][]time.Time
+	mu         sync.Mutex
+	sessions   map[[32]byte]*session
+	failures   map[string][]time.Time
+	ceremonies map[string]*ceremony
+}
+
+// selection asks for a passkey that the device finds itself, so a login needs no name, and
+// that asks for a fingerprint, the face or a PIN.
+var selection = protocol.AuthenticatorSelection{
+	ResidentKey:        protocol.ResidentKeyRequirementRequired,
+	RequireResidentKey: protocol.ResidentKeyRequired(),
+	UserVerification:   protocol.VerificationRequired,
 }
 
 // New makes the handler of the page.
-func New(o Options) http.Handler {
-	s := &server{Options: o, sessions: map[[32]byte]*session{}, failures: map[string][]time.Time{}}
+func New(o Options) (http.Handler, error) {
+	wa, err := webauthn.New(&webauthn.Config{
+		RPID:                   o.URL.Hostname(),
+		RPDisplayName:          "Misiv admin",
+		RPOrigins:              []string{o.URL.Scheme + "://" + o.URL.Host},
+		AuthenticatorSelection: selection,
+		AttestationPreference:  protocol.PreferNoAttestation,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("passkeys for %s: %w", o.URL, err)
+	}
+	s := &server{Options: o, wa: wa, sessions: map[[32]byte]*session{}, failures: map[string][]time.Time{}, ceremonies: map[string]*ceremony{}}
 	s.proxy = proxy(o.API, o.Key, "/api", o.Log, "Misiv server does not answer: is its role admin running, and is MISIV_ADMIN_APP_API right?")
 	if o.LessorMQ != nil {
 		s.lessorMQ = proxy(o.LessorMQ, o.LessorMQKey, "/api/lessormq", o.Log, "LessorMQ does not answer: is it running, and is MISIV_ADMIN_APP_LESSORMQ_URL right?")
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/login", s.login)
+	mux.HandleFunc("POST /api/login/begin", s.loginBegin)
+	mux.HandleFunc("POST /api/login/finish", s.loginFinish)
+	mux.HandleFunc("POST /api/passkey/begin", s.passkeyBegin)
+	mux.HandleFunc("POST /api/passkey/finish", s.passkeyFinish)
 	mux.HandleFunc("POST /api/logout", s.logout)
 	mux.HandleFunc("GET /api/me", s.me)
 	mux.HandleFunc("/api/v1/", s.api)
@@ -89,7 +130,7 @@ func New(o Options) http.Handler {
 		problem(w, http.StatusNotFound, "there is nothing at "+r.Method+" "+r.URL.Path)
 	})
 	mux.HandleFunc("/", s.page)
-	return headers(mux)
+	return headers(mux), nil
 }
 
 // proxy passes requests on to target, without the prefix of their path, with key and without
@@ -148,7 +189,7 @@ func ip(r *http.Request) string {
 	return host
 }
 
-// tooOften tells whether an address tried too many wrong passwords lately.
+// tooOften tells whether an address tried too many wrong passkeys or links lately.
 func (s *server) tooOften(addr string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -172,31 +213,186 @@ func (s *server) failed(addr string, now time.Time) {
 	s.mu.Unlock()
 }
 
-func (s *server) login(w http.ResponseWriter, r *http.Request) {
+// begin keeps a ceremony for the answer of the browser, and gives its name.
+func (s *server) begin(data *webauthn.SessionData, link string) (string, bool) {
 	now := time.Now()
-	addr := ip(r)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, c := range s.ceremonies {
+		if now.After(c.until) {
+			delete(s.ceremonies, name)
+		}
+	}
+	if len(s.ceremonies) >= ceremonies {
+		return "", false
+	}
+	name := rand.Text()
+	s.ceremonies[name] = &ceremony{data: *data, until: now.Add(ceremonyLife), link: link}
+	return name, true
+}
+
+// take gives the ceremony with this name once, while it waits.
+func (s *server) take(name string, passkey bool) *ceremony {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.ceremonies[name]
+	delete(s.ceremonies, name)
+	if c == nil || time.Now().After(c.until) || (c.link != "") != passkey {
+		return nil
+	}
+	return c
+}
+
+type finish struct {
+	Ceremony   string          `json:"ceremony"`
+	Credential json.RawMessage `json:"credential"`
+}
+
+func answer(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	json.NewEncoder(w).Encode(v)
+}
+
+// loginBegin asks the browser for a passkey of this page.
+func (s *server) loginBegin(w http.ResponseWriter, r *http.Request) {
+	options, data, err := s.wa.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		problem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	name, ok := s.begin(data, "")
+	if !ok {
+		problem(w, http.StatusTooManyRequests, "too many logins at the same time: try again in a few minutes")
+		return
+	}
+	answer(w, map[string]any{"ceremony": name, "options": options})
+}
+
+// loginFinish checks the passkey the browser answers with, and logs its owner in.
+func (s *server) loginFinish(w http.ResponseWriter, r *http.Request) {
+	now, addr := time.Now(), ip(r)
 	if s.tooOften(addr, now) {
 		s.Log.Warn("too many wrong logins", "ip", addr)
-		problem(w, http.StatusTooManyRequests, "too many wrong passwords: try again in a quarter of an hour")
+		problem(w, http.StatusTooManyRequests, "too many wrong logins: try again in a quarter of an hour")
 		return
 	}
-	var in struct{ Name, Password string }
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil {
-		problem(w, http.StatusBadRequest, "send a name and a password")
+	var in finish
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		problem(w, http.StatusBadRequest, "send the ceremony and the credential")
 		return
 	}
-	name, ok := s.Users.Check(strings.TrimSpace(in.Name), in.Password)
-	if !ok {
+	c := s.take(in.Ceremony, false)
+	if c == nil {
+		problem(w, http.StatusBadRequest, "that took too long: try again")
+		return
+	}
+	parsed, err := protocol.ParseCredentialRequestResponseBytes(in.Credential)
+	if err != nil {
 		s.failed(addr, now)
-		s.Log.Warn("a wrong login", "name", in.Name, "ip", addr)
-		problem(w, http.StatusUnauthorized, "the name or the password is not right")
+		problem(w, http.StatusBadRequest, "the browser did not answer with a passkey")
 		return
 	}
+	found, cred, err := s.wa.ValidatePasskeyLogin(func(_, handle []byte) (webauthn.User, error) {
+		if u, ok := s.Users.ByHandle(handle); ok {
+			return u, nil
+		}
+		return nil, errors.New("nobody has this passkey")
+	}, c.data, parsed)
+	if err != nil {
+		s.failed(addr, now)
+		s.Log.Warn("a wrong login", "ip", addr, "error", err.Error())
+		problem(w, http.StatusUnauthorized, "this passkey is not one of this page, or no longer")
+		return
+	}
+	name := found.(users.User).Name()
+	if err := s.Users.Used(name, *cred); err != nil {
+		s.Log.Warn("the passkey was used, but that is not kept", "name", name, "error", err.Error())
+	}
+	s.Log.Info("logged in", "name", name, "ip", addr)
+	s.start(w, name, now)
+}
+
+// passkeyBegin asks the browser to make a passkey, for whom the link is.
+func (s *server) passkeyBegin(w http.ResponseWriter, r *http.Request) {
+	now, addr := time.Now(), ip(r)
+	if s.tooOften(addr, now) {
+		problem(w, http.StatusTooManyRequests, "too many wrong links: try again in a quarter of an hour")
+		return
+	}
+	var in struct{ Link string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&in); err != nil || in.Link == "" {
+		problem(w, http.StatusBadRequest, "send the link")
+		return
+	}
+	u, err := s.Users.Invited(in.Link)
+	if err != nil {
+		s.failed(addr, now)
+		s.Log.Warn("a wrong link", "ip", addr)
+		problem(w, http.StatusNotFound, "this link is not right, or no longer: ask for a new one (misiv-admin user:passkey NAME)")
+		return
+	}
+	var exclude []protocol.CredentialDescriptor
+	for _, cred := range u.WebAuthnCredentials() {
+		exclude = append(exclude, cred.Descriptor())
+	}
+	options, data, err := s.wa.BeginRegistration(u, webauthn.WithAuthenticatorSelection(selection), webauthn.WithExclusions(exclude))
+	if err != nil {
+		problem(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	name, ok := s.begin(data, in.Link)
+	if !ok {
+		problem(w, http.StatusTooManyRequests, "too many logins at the same time: try again in a few minutes")
+		return
+	}
+	answer(w, map[string]any{"ceremony": name, "options": options, "name": u.Name()})
+}
+
+// passkeyFinish keeps the passkey the browser made, which ends the link, and logs its owner in.
+func (s *server) passkeyFinish(w http.ResponseWriter, r *http.Request) {
+	now, addr := time.Now(), ip(r)
+	var in finish
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		problem(w, http.StatusBadRequest, "send the ceremony and the credential")
+		return
+	}
+	c := s.take(in.Ceremony, true)
+	if c == nil {
+		problem(w, http.StatusBadRequest, "that took too long: try again")
+		return
+	}
+	u, err := s.Users.Invited(c.link)
+	if err != nil {
+		problem(w, http.StatusNotFound, "this link is not right, or no longer: ask for a new one (misiv-admin user:passkey NAME)")
+		return
+	}
+	parsed, err := protocol.ParseCredentialCreationResponseBytes(in.Credential)
+	if err != nil {
+		problem(w, http.StatusBadRequest, "the browser did not answer with a passkey")
+		return
+	}
+	cred, err := s.wa.CreateCredential(u, c.data, parsed)
+	if err != nil {
+		s.Log.Warn("a passkey was not taken", "name", u.Name(), "ip", addr, "error", err.Error())
+		problem(w, http.StatusBadRequest, "the passkey was not taken: "+err.Error())
+		return
+	}
+	name, err := s.Users.AddPasskey(c.link, *cred)
+	if err != nil {
+		problem(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.Log.Info("a passkey made", "name", name, "ip", addr)
+	s.start(w, name, now)
+}
+
+// start logs somebody in: a session, in a cookie.
+func (s *server) start(w http.ResponseWriter, name string, now time.Time) {
 	token := rand.Text() + rand.Text()
 	s.mu.Lock()
 	s.sessions[sha256.Sum256([]byte(token))] = &session{name: name, started: now, last: now, stamp: s.Users.Stamp(name)}
 	s.mu.Unlock()
-	s.Log.Info("logged in", "name", name, "ip", addr)
 	http.SetCookie(w, &http.Cookie{Name: cookie, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	s.tell(w, name)
 }
@@ -249,9 +445,7 @@ func (s *server) me(w http.ResponseWriter, r *http.Request) {
 
 // tell says who is logged in, and what the page can show: the same after a login and later.
 func (s *server) tell(w http.ResponseWriter, name string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	json.NewEncoder(w).Encode(map[string]any{"name": name, "version": s.Version, "lessormq": s.lessorMQ != nil})
+	answer(w, map[string]any{"name": name, "version": s.Version, "lessormq": s.lessorMQ != nil})
 }
 
 // allowed checks who asks, and that a change comes from the page. It logs every change.

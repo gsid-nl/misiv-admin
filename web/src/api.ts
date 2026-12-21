@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { createPasskey, usePasskey, type CreationOptions, type RequestOptions } from './webauthn'
 
 // Everything the page asks goes to misiv-admin under api/, relative to the
 // page, so it also works behind a web server that puts it in a folder
@@ -46,7 +47,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     // Not JSON: an error page of a proxy in between.
   }
   if (!res.ok) {
-    if (res.status === 401 && path !== 'api/login') session.value = null
+    if (res.status === 401 && !path.startsWith('api/login')) session.value = null
     // Misiv server and misiv-admin say error and message; LessorMQ code and detail (RFC 9457).
     const err = (data ?? {}) as { error?: string; message?: string; code?: string; detail?: string; title?: string }
     throw new ApiError(res.status, err.error ?? err.code ?? 'failed', err.message ?? err.detail ?? err.title ?? `${res.status} ${res.statusText}`)
@@ -56,7 +57,24 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 const get = <T>(path: string) => call<T>('GET', path)
 
-export const login = (name: string, password: string) => call<Session>('POST', 'api/login', { name, password })
+// A login, and a passkey made with a link of misiv-admin user:add (or user:passkey): the server
+// asks, the browser answers with the passkey, and the server logs in.
+export async function login(): Promise<Session> {
+  const b = await call<{ ceremony: string; options: RequestOptions }>('POST', 'api/login/begin')
+  const credential = await usePasskey(b.options)
+  return call<Session>('POST', 'api/login/finish', { ceremony: b.ceremony, credential })
+}
+
+export interface PasskeyFor {
+  ceremony: string
+  options: CreationOptions
+  name: string
+}
+export const passkeyFor = (link: string) => call<PasskeyFor>('POST', 'api/passkey/begin', { link })
+export async function makePasskey(p: PasskeyFor): Promise<Session> {
+  const credential = await createPasskey(p.options)
+  return call<Session>('POST', 'api/passkey/finish', { ceremony: p.ceremony, credential })
+}
 export const logout = () => call<void>('POST', 'api/logout')
 export const me = () => get<Session>('api/me')
 
