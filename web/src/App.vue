@@ -8,13 +8,14 @@ import LoginForm from './LoginForm.vue'
 import OverviewPage from './OverviewPage.vue'
 import QueuePage from './QueuePage.vue'
 import ClientsPage from './ClientsPage.vue'
+import SpamPage from './SpamPage.vue'
 import LessorPage from './LessorPage.vue'
 import { logout, me, server, session, type Server } from './api'
 
 // The page: the login form, or the header with the pages under it. The page
 // that shows is in the address (#queue), so a reload keeps it.
 
-type Page = 'overview' | 'clients' | 'queue' | 'lessormq'
+type Page = 'overview' | 'spam' | 'clients' | 'queue' | 'lessormq'
 // A link to make a passkey: #passkey=TOKEN, from misiv-admin user:add.
 const link = ref(location.hash.startsWith('#passkey=') ? location.hash.slice('#passkey='.length) : '')
 function linkUsed() {
@@ -23,7 +24,7 @@ function linkUsed() {
 }
 const fromHash = (): Page => {
   const h = location.hash.slice(1)
-  return h === 'clients' || h === 'queue' || h === 'lessormq' ? h : 'overview'
+  return h === 'spam' || h === 'clients' || h === 'queue' || h === 'lessormq' ? h : 'overview'
 }
 const page = ref<Page>(fromHash())
 watch(page, (p) => history.replaceState(null, '', p === 'overview' ? location.pathname : `#${p}`))
@@ -79,6 +80,7 @@ async function out() {
             aria-label="Page"
             :options="[
               { value: 'overview', label: 'Overview' },
+              { value: 'spam', label: 'Spam' },
               { value: 'clients', label: 'Mail programs' },
               { value: 'queue', label: 'Queue' },
               ...(session.lessormq ? [{ value: 'lessormq' as const, label: 'LessorMQ' }] : []),
@@ -94,6 +96,7 @@ async function out() {
       <main class="w-full px-4 py-6 sm:px-6">
         <QueuePage v-if="page === 'queue'" />
         <ClientsPage v-else-if="page === 'clients'" />
+        <SpamPage v-else-if="page === 'spam'" />
         <LessorPage v-else-if="page === 'lessormq' && session.lessormq" />
         <OverviewPage v-else @queue="page = 'queue'" />
       </main>

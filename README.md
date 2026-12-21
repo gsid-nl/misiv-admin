@@ -4,7 +4,9 @@ A web page that shows what a [Misiv server](https://github.com/gsid-nl/misiv-ser
 that comes in and goes out, what went to Junk or was refused, deliveries and logins, over the last
 hour up to 90 days, for all domains or one. It shows the mail programs that accounts log in
 with: which program and version, on which system, and how they connect (protocol, encryption, TLS
-version, IPv4 or IPv6), also for one account. It also shows the queue: what waits to go out, who sends
+version, IPv4 or IPv6), also for one account, and the spam that was refused or went to Junk: why
+(which blocklist, DMARC, the filter), from which servers and senders, to find mail that should have
+come in. It also shows the queue: what waits to go out, who sends
 most, and what the server could not take in, and it can try a message again or take it out. And
 it shows the [LessorMQ](https://lessormq.dev) that the server sends through: what its queues did,
 how long messages waited and ran, its workers and its failed messages, which it can try again or

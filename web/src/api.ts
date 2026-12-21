@@ -169,6 +169,32 @@ export const clients = (from: string, to: string, domain?: string) => get<Client
 export const accountClients = (address: string, from: string, to: string) =>
   get<{ address: string; from: string; to: string; clients: AccountClient[] }>(`api/v1/accounts/${encodeURIComponent(address)}/clients${query({ from, to })}`)
 
+// The mail that was refused or went to Junk as spam, per reason ("refused
+// blocklist zen.spamhaus.org", "junk filter"), per day, and the servers,
+// sender domains and domains here it came from or was for most.
+export interface BlockedCount {
+  value: string
+  count: number
+  reasons: string[]
+}
+
+export interface Blocked {
+  from: string
+  to: string
+  domain: string | null
+  ip: string | null
+  sender: string | null
+  total: number
+  reasons: BlockedCount[]
+  servers: BlockedCount[]
+  senders: BlockedCount[]
+  domains: BlockedCount[]
+  days: { day: string; counts: Counts }[]
+}
+
+export const blocked = (from: string, to: string, filter: { domain?: string; ip?: string; sender?: string }) =>
+  get<Blocked>(`api/v1/blocked${query({ from, to, ...filter })}`)
+
 // The queue: what goes out and is not everywhere yet.
 export interface Recipient {
   address: string
