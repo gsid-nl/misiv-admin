@@ -119,6 +119,56 @@ export const statDays = (from: string, to: string, domain?: string) => get<StatD
 export const statMinutes = (from: string, to: string) => get<StatMinutes>(`api/v1/stats/minutes${query({ from, to })}`)
 export const statDomains = (from: string, to: string) => get<StatDomains>(`api/v1/stats/domains${query({ from, to })}`)
 
+// The mail programs that accounts logged in with, and how they connected. An
+// account counts once in each row it used in that time, so an account with
+// two programs is in both. A field that is "" was not known.
+export interface ClientRow {
+  accounts: number
+  logins: number
+  protocol?: string
+  program?: string
+  version?: string
+  os?: string
+  osVersion?: string
+  security?: string
+  tlsVersion?: string
+  ipVersion?: string
+}
+
+export interface Clients {
+  from: string
+  to: string
+  domain: string | null
+  accounts: number
+  logins: number
+  programs: ClientRow[]
+  versions: ClientRow[]
+  systems: ClientRow[]
+  systemVersions: ClientRow[]
+  protocols: ClientRow[]
+  security: ClientRow[]
+  tlsVersions: ClientRow[]
+  ipVersions: ClientRow[]
+}
+
+export interface AccountClient {
+  protocol: string
+  program: string
+  version: string
+  os: string
+  osVersion: string
+  security: string
+  tlsVersion: string
+  ipVersion: number
+  firstDay: string
+  lastDay: string
+  logins: number
+}
+
+export const clients = (from: string, to: string, domain?: string) => get<Clients>(`api/v1/clients${query({ from, to, domain })}`)
+export const accountClients = (address: string, from: string, to: string) =>
+  get<{ address: string; from: string; to: string; clients: AccountClient[] }>(`api/v1/accounts/${encodeURIComponent(address)}/clients${query({ from, to })}`)
+
 // The queue: what goes out and is not everywhere yet.
 export interface Recipient {
   address: string
