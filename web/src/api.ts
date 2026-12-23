@@ -258,6 +258,28 @@ export interface Throughput {
 export const spamThroughput = (filter: Omit<HistoryFilter, 'outcome'>, from: string, to: string, step: number) =>
   get<Throughput>(`api/v1/spam/throughput${query({ ...filter, from, to, step: String(step) })}`)
 
+// How many of those messages had each outcome in a time, and the servers,
+// sender domains and domains here with the most. A domain counts its
+// recipients, so it can have forwarded too.
+export interface StatusTop {
+  value: string
+  host?: string
+  total: number
+  counts: Partial<Record<Outcome | 'forwarded', number>>
+}
+
+export interface SpamStatus {
+  from: string
+  to: string
+  counts: Record<Outcome, number>
+  servers: StatusTop[]
+  senders: StatusTop[]
+  domains: StatusTop[]
+}
+
+export const spamStatus = (filter: Omit<HistoryFilter, 'outcome'>, from: string, to: string) =>
+  get<SpamStatus>(`api/v1/spam/status${query({ ...filter, from, to })}`)
+
 export const spamHistory = (filter: HistoryFilter, before?: number) =>
   get<History>(`api/v1/spam/history${query({ ...filter, before: before ? String(before) : undefined })}`)
 

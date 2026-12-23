@@ -9,7 +9,21 @@ import { Button } from '@/components/ui/button'
 import Segmented from './components/Segmented.vue'
 import Notice from './components/Notice.vue'
 import TimeChart, { type Series } from './TimeChart.vue'
-import { spamHistory, spamThroughput, statDomains, type HistoryEntry, type HistoryFilter, type HistoryRecipient, type Outcome, type Throughput } from './api'
+import PieChart, { type Slice } from './PieChart.vue'
+import {
+  ApiError,
+  spamHistory,
+  spamStatus,
+  spamThroughput,
+  statDomains,
+  type HistoryEntry,
+  type HistoryFilter,
+  type HistoryRecipient,
+  type Outcome,
+  type SpamStatus,
+  type StatusTop,
+  type Throughput,
+} from './api'
 import { bytes, count, day, since, when } from './format'
 
 // Each message that came in over SMTP as the server judged it, the newest
@@ -64,6 +78,9 @@ const loading = ref(false)
 const live = ref(false)
 const span = ref<Span>('day')
 const throughput = ref<Throughput | null>(null)
+const status = ref<SpamStatus | null>(null)
+// Why the chart and the status are not there: a server without them, or an error.
+const chartError = ref('')
 
 const filter = computed<HistoryFilter>(() => ({
   domain: domain.value || undefined,
@@ -115,11 +132,18 @@ async function chart() {
   const to = new Date()
   const from = new Date(to.getTime() - seconds * 1000)
   const { outcome: _, ...rest } = filter.value
+  const iso = (d: Date) => d.toISOString().slice(0, 19) + 'Z'
   try {
-    const res = await spamThroughput(rest, from.toISOString().slice(0, 19) + 'Z', to.toISOString().slice(0, 19) + 'Z', step)
-    if (mine === chartSeq) throughput.value = res
+    const [t, s] = await Promise.all([spamThroughput(rest, iso(from), iso(to), step), spamStatus(rest, iso(from), iso(to))])
+    if (mine !== chartSeq) return
+    throughput.value = t
+    status.value = s
+    chartError.value = ''
   } catch (e) {
-    if (mine === chartSeq) error.value = (e as Error).message
+    if (mine !== chartSeq) return
+    throughput.value = status.value = null
+    chartError.value =
+      e instanceof ApiError && e.status === 404 ? 'This Misiv server has no throughput and status yet: they come with a newer version.' : (e as Error).message
   }
 }
 watch(span, chart)
@@ -133,6 +157,28 @@ const chartTimes = computed(() => {
 const chartSeries = computed<Series[]>(() =>
   OUTCOMES.map((o) => ({ name: o.name, color: o.color, values: throughput.value?.outcomes[o.key] ?? [] })),
 )
+
+const slices = computed<Slice[]>(() => OUTCOMES.map((o) => ({ name: o.name, value: status.value?.counts[o.key] ?? 0, color: o.color })))
+const spanTotal = computed(() => (status.value ? Object.values(status.value.counts).reduce((a, b) => a + b, 0) : 0))
+
+// The tops: pick one to see only its mail. A domain counts its recipients;
+// only a domain here can be picked, as the history has no others.
+const BAR: Record<string, string> = { inbox: 'var(--series-1)', forwarded: 'var(--series-3)', junk: 'var(--series-2)', refused: 'var(--bad)', deferred: 'var(--warn)' }
+const ORDER = ['inbox', 'forwarded', 'junk', 'refused', 'deferred'] as const
+const tops = computed(() => [
+  { title: 'Servers', rows: status.value?.servers ?? [], pick: (t: StatusTop) => (ip.value = t.value), can: () => true },
+  { title: 'Sender domains', rows: status.value?.senders ?? [], pick: (t: StatusTop) => (sender.value = t.value), can: (t: StatusTop) => t.value !== '' },
+  {
+    title: 'Domains here',
+    rows: status.value?.domains ?? [],
+    pick: (t: StatusTop) => (domain.value = t.value),
+    can: (t: StatusTop) => domainNames.value.includes(t.value),
+  },
+])
+const most = (rows: StatusTop[]) => Math.max(1, ...rows.map((r) => r.total))
+const parts = (t: StatusTop) =>
+  ORDER.filter((o) => t.counts[o]).map((o) => ({ key: o, n: t.counts[o] ?? 0, color: BAR[o] }))
+const partsText = (t: StatusTop) => parts(t).map((p) => `${p.key} ${count(p.n)}`).join(', ')
 
 // The domains for the choice: those with mail in the last week.
 async function names() {
@@ -284,7 +330,44 @@ const took = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)
         <Segmented v-model="span" :options="[...SPANS]" aria-label="Time" />
       </CardHeader>
       <CardContent>
-        <TimeChart v-if="chartTimes.length" :label="`Messages ${SPAN[span].per}`" :times="chartTimes" :series="chartSeries" stacked />
+        <p v-if="chartError" class="text-sm text-muted-foreground">{{ chartError }}</p>
+        <TimeChart v-else-if="chartTimes.length" :label="`Messages ${SPAN[span].per}`" :times="chartTimes" :series="chartSeries" stacked />
+      </CardContent>
+    </Card>
+
+    <Card v-if="status">
+      <CardHeader>
+        <CardTitle>Status</CardTitle>
+        <CardDescription>
+          The same {{ SPAN[span].seconds === 3600 ? 'hour' : SPAN[span].seconds === 86400 ? '24 hours' : '7 days' }}: what became of the messages, and the
+          servers, sender domains and domains here with the most. Pick one to see only its mail.
+        </CardDescription>
+      </CardHeader>
+      <CardContent class="grid gap-8 lg:grid-cols-2 2xl:grid-cols-4">
+        <div class="min-w-0">
+          <h4 class="mb-2 text-sm font-medium">Outcome</h4>
+          <p v-if="!spanTotal" class="text-sm text-muted-foreground">No messages in this time.</p>
+          <PieChart v-else label="Outcome" :slices="slices" />
+        </div>
+        <div v-for="l in tops" :key="l.title" class="min-w-0">
+          <h4 class="mb-2 text-sm font-medium">{{ l.title }}</h4>
+          <p v-if="!l.rows.length" class="text-sm text-muted-foreground">None in this time.</p>
+          <ul v-else class="grid gap-1.5 text-sm">
+            <li v-for="t in l.rows.slice(0, 10)" :key="t.value" class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3">
+              <div class="min-w-0">
+                <div class="truncate" :title="[t.value || '(bounce)', t.host].filter(Boolean).join(' ')">
+                  <button v-if="l.can(t)" type="button" class="font-mono text-xs hover:underline" @click="l.pick(t)">{{ t.value || '(bounce)' }}</button>
+                  <span v-else class="font-mono text-xs">{{ t.value || '(bounce)' }}</span>
+                  <span v-if="t.host && t.host !== 'unknown'" class="ml-1 text-xs text-muted-foreground">{{ t.host }}</span>
+                </div>
+                <div class="mt-0.5 flex h-1.5 gap-px overflow-hidden rounded-full bg-muted" :style="{ width: `${Math.max(2, (t.total / most(l.rows)) * 100)}%` }" :title="partsText(t)">
+                  <div v-for="p in parts(t)" :key="p.key" class="h-1.5" :style="{ flexGrow: p.n, background: p.color }" />
+                </div>
+              </div>
+              <span class="text-right font-semibold tabular-nums" :title="partsText(t)">{{ count(t.total) }}</span>
+            </li>
+          </ul>
+        </div>
       </CardContent>
     </Card>
 
