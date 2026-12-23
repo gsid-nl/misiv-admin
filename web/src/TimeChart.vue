@@ -144,7 +144,10 @@ const ends = computed(() => {
 
 const dateOnly = (t: number) => new Date(t * 1000).toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' })
 const clock = (t: number) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-const tick = (t: number) => (props.days ? dateOnly(t) : clock(t))
+// Over more than a day and a half, a time needs its day.
+const dayClock = (t: number) => new Date(t * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+const long = computed(() => n.value > 1 && props.times[n.value - 1] - props.times[0] > 36 * 3600)
+const tick = (t: number) => (props.days ? dateOnly(t) : long.value ? dayClock(t) : clock(t))
 const xLabels = computed(() => {
   if (n.value < 2) return []
   const mid = Math.floor((n.value - 1) / 2)

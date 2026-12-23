@@ -247,6 +247,17 @@ export interface History {
   next: number | null
 }
 
+// The same messages per outcome in each step (seconds) from from, for a chart.
+export interface Throughput {
+  from: string
+  to: string
+  step: number
+  outcomes: Record<Outcome, number[]>
+}
+
+export const spamThroughput = (filter: Omit<HistoryFilter, 'outcome'>, from: string, to: string, step: number) =>
+  get<Throughput>(`api/v1/spam/throughput${query({ ...filter, from, to, step: String(step) })}`)
+
 export const spamHistory = (filter: HistoryFilter, before?: number) =>
   get<History>(`api/v1/spam/history${query({ ...filter, before: before ? String(before) : undefined })}`)
 

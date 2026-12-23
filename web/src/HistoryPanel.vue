@@ -8,7 +8,8 @@ import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import Segmented from './components/Segmented.vue'
 import Notice from './components/Notice.vue'
-import { spamHistory, statDomains, type HistoryEntry, type HistoryFilter, type HistoryRecipient, type Outcome } from './api'
+import TimeChart, { type Series } from './TimeChart.vue'
+import { spamHistory, spamThroughput, statDomains, type HistoryEntry, type HistoryFilter, type HistoryRecipient, type Outcome, type Throughput } from './api'
 import { bytes, count, day, since, when } from './format'
 
 // Each message that came in over SMTP as the server judged it, the newest
@@ -17,12 +18,27 @@ import { bytes, count, day, since, when } from './format'
 // server or a sender to see only theirs.
 
 type Pick = 'all' | Outcome
-const OUTCOMES: { key: Outcome; name: string; cls: string }[] = [
-  { key: 'inbox', name: 'Inbox', cls: 'bg-ok-bg text-ok' },
-  { key: 'junk', name: 'Junk', cls: 'bg-warn-bg text-warn' },
-  { key: 'refused', name: 'Refused', cls: 'bg-bad-bg text-bad' },
-  { key: 'deferred', name: 'Deferred', cls: 'bg-muted text-muted-foreground' },
+const OUTCOMES: { key: Outcome; name: string; cls: string; color: string }[] = [
+  { key: 'inbox', name: 'Inbox', cls: 'bg-ok-bg text-ok', color: 'var(--series-1)' },
+  { key: 'junk', name: 'Junk', cls: 'bg-warn-bg text-warn', color: 'var(--series-2)' },
+  { key: 'refused', name: 'Refused', cls: 'bg-bad-bg text-bad', color: 'var(--bad)' },
+  { key: 'deferred', name: 'Deferred', cls: 'bg-muted text-muted-foreground', color: 'var(--warn)' },
 ]
+
+// The throughput: the same messages per outcome over the last hour (every
+// minute), 24 hours (every 10 minutes) or 7 days (every hour). Not more: the
+// history is kept a few days.
+type Span = 'hour' | 'day' | 'week'
+const SPANS = [
+  { value: 'hour', label: 'Hour' },
+  { value: 'day', label: '24 hours' },
+  { value: 'week', label: '7 days' },
+] as const
+const SPAN: Record<Span, { seconds: number; step: number; per: string }> = {
+  hour: { seconds: 3600, step: 60, per: 'per minute' },
+  day: { seconds: 86400, step: 600, per: 'per 10 minutes' },
+  week: { seconds: 7 * 86400, step: 3600, per: 'per hour' },
+}
 const RECIPIENT: Record<HistoryRecipient['outcome'], { name: string; cls: string }> = {
   inbox: { name: 'Inbox', cls: 'text-ok' },
   junk: { name: 'Junk', cls: 'text-warn' },
@@ -46,6 +62,8 @@ const open = ref(new Set<number>())
 const error = ref('')
 const loading = ref(false)
 const live = ref(false)
+const span = ref<Span>('day')
+const throughput = ref<Throughput | null>(null)
 
 const filter = computed<HistoryFilter>(() => ({
   domain: domain.value || undefined,
@@ -59,6 +77,7 @@ let seq = 0
 async function load() {
   const mine = ++seq
   loading.value = true
+  chart()
   try {
     const res = await spamHistory(filter.value)
     if (mine !== seq) return
@@ -88,6 +107,32 @@ async function more() {
     if (mine === seq) loading.value = false
   }
 }
+
+let chartSeq = 0
+async function chart() {
+  const mine = ++chartSeq
+  const { seconds, step } = SPAN[span.value]
+  const to = new Date()
+  const from = new Date(to.getTime() - seconds * 1000)
+  const { outcome: _, ...rest } = filter.value
+  try {
+    const res = await spamThroughput(rest, from.toISOString().slice(0, 19) + 'Z', to.toISOString().slice(0, 19) + 'Z', step)
+    if (mine === chartSeq) throughput.value = res
+  } catch (e) {
+    if (mine === chartSeq) error.value = (e as Error).message
+  }
+}
+watch(span, chart)
+
+const chartTimes = computed(() => {
+  const t = throughput.value
+  if (!t) return []
+  const start = Date.parse(t.from) / 1000
+  return t.outcomes.inbox.map((_, i) => start + i * t.step)
+})
+const chartSeries = computed<Series[]>(() =>
+  OUTCOMES.map((o) => ({ name: o.name, color: o.color, values: throughput.value?.outcomes[o.key] ?? [] })),
+)
 
 // The domains for the choice: those with mail in the last week.
 async function names() {
@@ -229,6 +274,19 @@ const took = (ms: number) => (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)
         <div class="text-xs text-muted-foreground tabular-nums">{{ total ? Math.round((counts[o.key] / total) * 100) : 0 }}% of {{ count(total) }}</div>
       </button>
     </div>
+
+    <Card>
+      <CardHeader class="flex flex-wrap items-start justify-between gap-3">
+        <div class="grid gap-1.5">
+          <CardTitle>Throughput</CardTitle>
+          <CardDescription>The same messages per outcome, {{ SPAN[span].per }}. A server refused for a blocklist counts once for each attempt.</CardDescription>
+        </div>
+        <Segmented v-model="span" :options="[...SPANS]" aria-label="Time" />
+      </CardHeader>
+      <CardContent>
+        <TimeChart v-if="chartTimes.length" :label="`Messages ${SPAN[span].per}`" :times="chartTimes" :series="chartSeries" stacked />
+      </CardContent>
+    </Card>
 
     <Card>
       <CardHeader>
