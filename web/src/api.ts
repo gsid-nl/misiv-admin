@@ -195,6 +195,61 @@ export interface Blocked {
 export const blocked = (from: string, to: string, filter: { domain?: string; ip?: string; sender?: string }) =>
   get<Blocked>(`api/v1/blocked${query({ from, to, ...filter })}`)
 
+// The spam history: what smtp-in judged of each message that came in, the
+// newest first, kept for some days (MISIV_SPAM_HISTORY_DAYS). A server refused
+// for a blocklist before a message came is in it too, without a subject.
+export type Outcome = 'inbox' | 'junk' | 'refused' | 'deferred'
+
+export interface HistoryRecipient {
+  address: string
+  outcome: Outcome | 'forwarded'
+  score: number | null // how sure the own filter was that it is spam
+}
+
+export interface HistoryEntry {
+  id: number
+  at: string
+  logId: string | null
+  ip: string
+  helo: string
+  host: string | null
+  tls: string | null
+  mailFrom: string
+  author: string | null
+  authorName: string | null
+  subject: string | null
+  messageId: string | null
+  size: number
+  spf: string | null
+  dkim: string[]
+  dmarc: string | null
+  arc: string | null
+  outcome: Outcome
+  reasons: string[]
+  filter: string | null
+  young: string | null
+  forwarded: string[]
+  milliseconds: number
+  to: HistoryRecipient[]
+}
+
+export interface HistoryFilter {
+  domain?: string
+  ip?: string
+  sender?: string
+  outcome?: Outcome
+  q?: string
+}
+
+export interface History {
+  counts: Record<Outcome, number>
+  entries: HistoryEntry[]
+  next: number | null
+}
+
+export const spamHistory = (filter: HistoryFilter, before?: number) =>
+  get<History>(`api/v1/spam/history${query({ ...filter, before: before ? String(before) : undefined })}`)
+
 // The queue: what goes out and is not everywhere yet.
 export interface Recipient {
   address: string
