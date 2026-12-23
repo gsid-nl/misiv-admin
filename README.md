@@ -8,7 +8,9 @@ version, IPv4 or IPv6), also for one account, and the spam that was refused or w
 (which blocklist, DMARC, the filter), from which servers and senders, to find mail that should have
 come in. Its spam history has each message of the last days as the server judged it: the server,
 the sender, From and the subject, SPF, DKIM and DMARC, the score of the own filter and what became of
-it for each recipient. It also shows the queue: what waits to go out, who sends
+it for each recipient. A message pasted as it came in can be scanned: what the server would make
+of it, with the blocklists, the age of the domain and the scores of the filters, and the filter of
+everybody can learn from it that it is spam or not. It also shows the queue: what waits to go out, who sends
 most, and what the server could not take in, and it can try a message again or take it out. And
 it shows the [LessorMQ](https://lessormq.dev) that the server sends through: what its queues did,
 how long messages waited and ran, its workers and its failed messages, which it can try again or

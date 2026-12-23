@@ -26,15 +26,17 @@ export class ApiError extends Error {
   }
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+// call asks misiv-admin. A body is sent as JSON, or as it is with a type.
+async function call<T>(method: string, path: string, body?: unknown, type?: string): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   // misiv-admin takes a change only with this header, which another site
   // cannot send without asking first (CORS).
   if (method !== 'GET') headers['X-Misiv-Admin'] = '1'
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (body !== undefined) headers['Content-Type'] = type ?? 'application/json'
+  const sent = body === undefined ? undefined : type ? (body as BodyInit) : JSON.stringify(body)
   let res: Response
   try {
-    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: 'same-origin' })
+    res = await fetch(path, { method, headers, body: sent, credentials: 'same-origin' })
   } catch {
     throw new ApiError(0, 'offline', 'misiv-admin does not answer')
   }
@@ -282,6 +284,43 @@ export const spamStatus = (filter: Omit<HistoryFilter, 'outcome'>, from: string,
 
 export const spamHistory = (filter: HistoryFilter, before?: number) =>
   get<History>(`api/v1/spam/history${query({ ...filter, before: before ? String(before) : undefined })}`)
+
+// A scan: what smtp-in would make of a message as it came in, from the server
+// ip that said helo, with the envelope sender from, to the recipient here to.
+// Nothing is delivered or noted. Without ip there is no SPF and no blocklist.
+export interface ScanRequest {
+  ip?: string
+  helo?: string
+  from?: string
+  to?: string
+}
+
+export interface ScanResult {
+  outcome: Outcome
+  reasons: string[]
+  answer: string | null // what smtp-in would answer when it refuses or defers
+  author: string | null
+  spf: { result: string; domain: string | null; helo: boolean; reason: string | null }
+  dkim: { domain: string; result: string; reason: string | null }[]
+  dmarc: { result: string; domain: string | null; forwarded: boolean }
+  arc: { result: string; reason: string | null }
+  host?: string | null // the name of the server in DNS, or unknown; not from an older server
+  servers: { list: string; reason: string | null; refuse: boolean }[]
+  young: string | null // the youngest domain of the sender and the author, with its age
+  filter: string | null // what the other filter said
+  // The filter of everybody: its score when it learned enough, the score
+  // from which it is spam, and how many messages of each it learned from.
+  shared: { judged: boolean; score: number | null; limit: number; spam: number; ham: number }
+  own: number | null // the score the account of to goes by
+}
+
+export const spamScan = (message: Blob | string, r: ScanRequest) =>
+  call<ScanResult>('POST', `api/v1/spam/scan${query({ ...r })}`, message, 'message/rfc822')
+
+// The filter of everybody learns that a message is spam, or that it is not.
+// learned is false when it knew that already.
+export const spamLearn = (message: Blob | string, spam: boolean) =>
+  call<{ spam: boolean; learned: boolean }>('POST', `api/v1/spam/learn${query({ spam: String(spam) })}`, message, 'message/rfc822')
 
 // The queue: what goes out and is not everywhere yet.
 export interface Recipient {
