@@ -317,6 +317,34 @@ export interface ScanResult {
 export const spamScan = (message: Blob | string, r: ScanRequest) =>
   call<ScanResult>('POST', `api/v1/spam/scan${query({ ...r })}`, message, 'message/rfc822')
 
+// The settings for spam as the server goes by them now (they are changed in
+// its settings file), and what the filters learned.
+export interface SpamCounts {
+  spam: number
+  ham: number
+}
+
+export interface SpamSettings {
+  blocklists: string[] // a server on one is refused
+  junkBlocklists: string[] // its mail goes to Junk
+  domainBlocklists: string[] // mail with a domain on one goes to Junk
+  filter: string | null // the other filter, without its password
+  clamd: string | null
+  attachments: 'refuse' | 'junk' | 'accept'
+  newDomainDays: number
+  youngDomainDays: number
+  historyDays: number
+  recipientsPerHour: number
+  maxMessageBytes: number
+  trustedArcSealers: string[]
+  trustedNetworks: string[]
+  scores: { spam: number; sure: number; young: number }
+  own: { needs: SpamCounts; accounts: number; taught: number; judging: number }
+  shared: { needs: SpamCounts; learned: SpamCounts; judges: boolean; sharing: number; most: number }
+}
+
+export const spamSettings = () => get<SpamSettings>('api/v1/spam/settings')
+
 // The filter of everybody learns that a message is spam, or that it is not.
 // learned is false when it knew that already.
 export const spamLearn = (message: Blob | string, spam: boolean) =>

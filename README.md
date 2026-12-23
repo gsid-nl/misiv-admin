@@ -10,7 +10,8 @@ come in. Its spam history has each message of the last days as the server judged
 the sender, From and the subject, SPF, DKIM and DMARC, the score of the own filter and what became of
 it for each recipient. A message pasted as it came in can be scanned: what the server would make
 of it, with the blocklists, the age of the domain and the scores of the filters, and the filter of
-everybody can learn from it that it is spam or not. It also shows the queue: what waits to go out, who sends
+everybody can learn from it that it is spam or not. The settings for spam are there to look at, with
+what the filters learned. It also shows the queue: what waits to go out, who sends
 most, and what the server could not take in, and it can try a message again or take it out. And
 it shows the [LessorMQ](https://lessormq.dev) that the server sends through: what its queues did,
 how long messages waited and ran, its workers and its failed messages, which it can try again or
